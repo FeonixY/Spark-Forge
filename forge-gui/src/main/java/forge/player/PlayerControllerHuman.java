@@ -839,7 +839,8 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
         if (getGame().getPlayers().size() == 2) {
             prompt += "\n\n" + localizer.getMessage("lblWouldYouLiketoPlayorDraw");
-            final InputConfirm inp = new InputConfirm(this, prompt, localizer.getMessage("lblPlay"), localizer.getMessage("lblDraw"), true);
+            final InputConfirm inp = new InputChooseStartingPlayer(this, prompt,
+                    localizer.getMessage("lblPlay"), localizer.getMessage("lblDraw"), isFirstGame);
             inp.showAndWait();
             return inp.getResult() ? this.player : this.player.getOpponents().get(0);
         }
@@ -1491,10 +1492,14 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public boolean mulliganKeepHand(final Player mulliganingPlayer, int cardsToReturn) {
-        // TODO we should be passing tuckCards into Confirmation Dialog
-        final InputConfirmMulligan inp = new InputConfirmMulligan(this, player, mulliganingPlayer);
+        final InputConfirmMulligan inp = new InputConfirmMulligan(this, player, mulliganingPlayer, cardsToReturn);
         inp.showAndWait();
         return inp.isKeepHand();
+    }
+
+    @Override
+    public boolean deferMulliganTuckUntilKeep() {
+        return gui != null && gui.usesSimplifiedInteraction();
     }
 
     @Override
@@ -1655,7 +1660,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         // Skip when already yielding — yield proceeds regardless of available-actions.
         // Compute the actionable set when APINA / suggestions / highlights need it.
         boolean highlightsEnabled = yieldController.getBoolPref(FPref.UI_SHOW_ACTIONABLE_HIGHLIGHTS);
-        if (!yieldController.isYieldActive() && (needsAvailableActions() || highlightsEnabled)) {
+        if (gui.usesSimplifiedInteraction() || (!yieldController.isYieldActive() && (needsAvailableActions() || highlightsEnabled))) {
             long timeoutMs = computeAvailableActionsBudgetMs(getPlayer());
             if (highlightsEnabled) {
                 // Highlights need the full set; APINA derives its boolean from the same scan.
@@ -1669,6 +1674,14 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
         } else {
             cachedActionableCards = null;
+        }
+
+        if (gui.shouldAutoPassPriority(getGame().getPhaseHandler().getPlayerTurn().getView(),
+                getGame().getPhaseHandler().getPhase(), stack.isEmpty(),
+                !stack.isEmpty() && stack.peekAbility().getActivatingPlayer() == player,
+                player.getView().hasAvailableActions(), !player.getManaPool().isEmpty())) {
+            gui.awaitNextInput();
+            return null;
         }
 
         // yieldJustEndedFlag is read from the EDT (didYieldJustEnd); synchronized writer/reader pair handles visibility.
@@ -1712,7 +1725,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
         } else {
             final SpellAbility ability = stack.peekAbility();
-            if (ability != null && ability.isAbility() && shouldAutoYield(ability.yieldKey())) {
+            if (!gui.usesSimplifiedInteraction() && !gui.isFullControlEnabled() && ability != null && ability.isAbility() && shouldAutoYield(ability.yieldKey())) {
                 // avoid prompt for input if top ability of stack is set to auto-yield
                 try {
                     Thread.sleep(FControlGamePlayback.resolveDelay);
@@ -3817,7 +3830,20 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         return gui instanceof RemoteClientGuiGame;
     }
 
+    @Override
+    public boolean isFullControl(FullControlFlag flag) {
+        if (gui != null && gui.isFullControlEnabled()) {
+            switch (flag) {
+                case ChooseCostOrder, ChooseCostReductionOrderAndVariableAmount,
+                        ChooseManaPoolShard, NoPaymentFromManaAbility: return true;
+                default: break;
+            }
+        }
+        return super.isFullControl(flag);
+    }
+
     public boolean mayAutoPass() {
+        if (gui.isFullControlEnabled() || gui.usesSimplifiedInteraction()) return false;
         return yieldController.shouldAutoYield()
                 || yieldController.isAutoPassingNoActions(getLocalPlayerView());
     }

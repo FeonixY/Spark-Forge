@@ -369,7 +369,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     }
 
     protected void runAsAi(Runnable proc) {
-        player.runWithController(proc, new PlayerControllerAi(game, player, player.getOriginalLobbyPlayer()));
+        player.runWithControllerForCurrentThread(proc, new PlayerControllerAi(game, player, player.getOriginalLobbyPlayer()));
     }
 
     @Override
@@ -452,7 +452,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     }
 
     /** Cards the Auto button would tap, for emphasized highlighting; null when unavailable. */
-    private Iterable<CardView> getAutoTapPreviewViews() {
+    public Iterable<CardView> getAutoTapPreviewViews() {
         if (!supportAutoPay() || manaCost == null || manaCost.isPaid()
                 || !autoPayManaSourcesKnown || autoPayManaSources == null) {
             return null;
@@ -462,6 +462,38 @@ public abstract class InputPayMana extends InputSyncronizedBase {
             views.add(c.getView());
         }
         return views;
+    }
+
+    /** Cached payment information for renderers; these methods never run the solver. */
+    public boolean canAutoPayMana() {
+        return supportAutoPay() && autoPayManaSourcesKnown && autoPayManaSources != null
+                && manaCost != null && !manaCost.isPaid() && !locked;
+    }
+
+    public boolean canPayWithLife() {
+        return manaCost != null && (manaCost.containsPhyrexianMana()
+                || (player.hasKeyword("PayLifeInsteadOf:B") && manaCost.hasAnyKind(ManaAtom.BLACK)));
+    }
+
+    public String getRemainingManaCost() { return manaCost == null ? "" : manaCost.toString(); }
+    public CardView getPaymentCard() { return saPaidFor.getHostCard().getView(); }
+
+    /** Automatically advance ordinary tap/mana payments, including mana creatures.
+     *  Life, sacrifices, X and additional costs retain an explicit payment choice. */
+    public boolean isAutomaticPaymentSafe() {
+        if (!canAutoPayMana() || manaCost.containsPhyrexianMana() || phyLifeToLose != 0
+                || saPaidFor.getPayCosts() == null || !saPaidFor.getPayCosts().isOnlyManaCost()
+                || saPaidFor.getPayCosts().getTotalMana().countX() != 0) return false;
+        for (Card source : autoPayManaSources.threadSafeIterable()) {
+            for (SpellAbility ability : source.getManaAbilities()) {
+                if (ability.getPayCosts() == null) continue;
+                for (forge.game.cost.CostPart part : ability.getPayCosts().getCostParts()) {
+                    if (!(part instanceof forge.game.cost.CostTap)
+                            && !(part instanceof forge.game.cost.CostPartMana)) return false;
+                }
+            }
+        }
+        return true;
     }
 
     @Override

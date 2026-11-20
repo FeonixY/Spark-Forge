@@ -5,6 +5,8 @@
 
 对接前端:`Spark-Web/battle.html`(契约样例见同目录 `mock_gameview.json`)。
 
+当前交互协议已升级到版本 2：结构化请求、命令去重与确认、付款预览、自动付费及完全控制，见 [交互协议与测试](INTERACTION_PROTOCOL.md)。下文保留基础桥和旧协议的说明。
+
 ---
 
 ## 1. 环境 / 构建

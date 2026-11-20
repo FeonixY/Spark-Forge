@@ -19,6 +19,12 @@
     </description>
 
     <dependencies>
+        <dependency>
+            <groupId>org.testng</groupId>
+            <artifactId>testng</artifactId>
+            <version>7.10.2</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Brings forge-gui, forge-game, forge-ai, forge-core transitively,
              plus GuiDesktop which we subclass for a headless IGuiBase. -->
         <dependency>
@@ -37,6 +43,16 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <java.awt.headless>true</java.awt.headless>
+                        <spark.assetsDir>${project.basedir}/../forge-gui/</spark.assetsDir>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

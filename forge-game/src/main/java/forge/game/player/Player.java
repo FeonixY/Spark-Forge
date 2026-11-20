@@ -171,6 +171,7 @@ public class Player extends GameEntity implements Comparable<Player> {
     private int teamNumber = -1;
 
     private PlayerController controller;
+    private final ThreadLocal<PlayerController> evaluationController = new ThreadLocal<>();
     private final Game game;
 
     private boolean triedToDrawFromEmptyLibrary = false;
@@ -2517,6 +2518,8 @@ public class Player extends GameEntity implements Comparable<Player> {
     }
 
     public final PlayerController getController() {
+        PlayerController evaluation = evaluationController.get();
+        if (evaluation != null) return evaluation;
         if (!controlledBy.isEmpty()) {
             return controlledBy.lastEntry().getValue().getValue();
         }
@@ -2625,6 +2628,18 @@ public class Player extends GameEntity implements Comparable<Player> {
             proc.run();
         } finally {
             removeController(ts, false);
+        }
+    }
+
+    /** Evaluate a choice on this thread without changing the controller seen by the game thread. */
+    public void runWithControllerForCurrentThread(Runnable proc, PlayerController tempController) {
+        PlayerController previous = evaluationController.get();
+        evaluationController.set(tempController);
+        try {
+            proc.run();
+        } finally {
+            if (previous == null) evaluationController.remove();
+            else evaluationController.set(previous);
         }
     }
 

@@ -49,11 +49,32 @@ public class InputConfirmMulligan extends InputSyncronizedBase {
     private final CardCollection selected = new CardCollection();
     private final Player player;
     private final Player startingPlayer;
+    private final int cardsToReturn;
 
     public InputConfirmMulligan(final PlayerControllerHuman controller, final Player humanPlayer, final Player startsGame) {
+        this(controller, humanPlayer, startsGame, 0);
+    }
+
+    public InputConfirmMulligan(final PlayerControllerHuman controller, final Player humanPlayer,
+            final Player startsGame, final int returning) {
         super(controller);
         player = humanPlayer;
         startingPlayer = startsGame;
+        cardsToReturn = Math.max(0, returning);
+    }
+
+    public Player getStartingPlayer() { return startingPlayer; }
+    public int getCardsToReturn() { return cardsToReturn; }
+
+    public int getKeepCount() {
+        return Math.max(0, player.getCardsIn(ZoneType.Hand).size()
+                - (getController().deferMulliganTuckUntilKeep() ? cardsToReturn : 0));
+    }
+
+    public int getNextCardsToReturn() {
+        boolean freeFirst = player.getGame().getPlayers().size() > 2
+                || player.getGame().getRules().hasAppliedVariant(forge.game.GameType.Brawl);
+        return cardsToReturn + (freeFirst && player.getStats().getMulliganCount() == 0 ? 0 : 1);
     }
 
     /** {@inheritDoc} */

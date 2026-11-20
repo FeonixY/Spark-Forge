@@ -28,15 +28,12 @@ import forge.game.zone.ZoneType;
  * { you, turn, priority, phase, prompt,
  *   players:[{id,name,life,handCount,libraryCount,graveyardCount,mana{W,U,B,R,G,C},battlefield:[cardRef]}],
  *   hand:[cardRef], stack:[cardRef], actions:[{id,label,cardId?}] }
- * cardRef = {id,name,zh,tapped,types[],power,toughness,counters[],img,(controller,note)}
+ * cardRef = {id,fid,name,zh,zone,tapped,types[],typeLine,colors[],manaCost,printedManaCost,
+ *            rulesText,power,toughness,loyalty,counters[],art,img,imgen,(controller,note)}
  * </pre>
  *
- * <p>IMAGE / ZH LIMITATION: the engine identifies cards by an internal Forge id and
- * set+collector number, not by a Scryfall id, and carries no Chinese name. The mtgch
- * image URL in battle.html needs a Scryfall id, so we emit {@code img:""} and
- * {@code zh:""} for now (id = Forge card id, used only as a stable key). Resolving
- * set/collectorNumber -> Scryfall id (and English -> Chinese) is a documented TODO,
- * to be done against the Spark set_cards table outside the engine.
+ * <p>The bundled CardIndex resolves Scryfall image identity and Chinese names;
+ * {@code fid} always retains the engine ID used by gameplay commands.
  */
 public final class GameViewSerializer {
     private GameViewSerializer() {}
@@ -236,6 +233,40 @@ public final class GameViewSerializer {
         ref.put("name", name == null || name.isEmpty() ? "???" : name);
         ref.put("zh", img.zh);
         ref.put("tapped", cv.isTapped());
+        ref.put("zone", cv.getZone() == null ? "" : cv.getZone().name());
+        // The browser assembles ordinary card faces from art and live engine fields.
+        ref.put("art", img.imgen.replace("/normal/", "/art_crop/"));
+        ref.put("manaCost", st == null || st.getManaCost() == null ? "" : st.getManaCost().toString());
+        ref.put("printedManaCost", st == null || st.getOriginalManaCost() == null ? "" : st.getOriginalManaCost().toString());
+        ref.put("typeLine", st == null || st.getType() == null ? "" : st.getType().toString());
+        ref.put("rulesText", st == null ? "" : st.getOracleText());
+        WebCardText.Text text = WebCardText.lookup(name);
+        if (text != null && !cv.isFaceDown()) {
+            if (img.zh == null || img.zh.isBlank()) ref.put("zh", text.name());
+            ref.put("typeLineZh", text.type());
+            ref.put("rulesTextZh", text.rules());
+        }
+        ref.put("loyalty", st != null && st.isPlaneswalker() ? st.getLoyalty() : "");
+        List<String> colors = new ArrayList<>();
+        if (st != null && st.getColors() != null) {
+            byte[] masks = {MagicColor.WHITE, MagicColor.BLUE, MagicColor.BLACK, MagicColor.RED, MagicColor.GREEN};
+            String[] symbols = {"W", "U", "B", "R", "G"};
+            for (int i = 0; i < masks.length; i++) if (st.getColors().hasAnyColor(masks[i])) colors.add(symbols[i]);
+        }
+        ref.put("colors", colors);
+        // A land remains colorless as a game object; its frame reflects the mana it produces.
+        List<String> producedManaColors = new ArrayList<>();
+        if (st != null && !cv.isFaceDown()) {
+            var produced = st.origProduceMana();
+            byte[] masks = {MagicColor.WHITE, MagicColor.BLUE, MagicColor.BLACK, MagicColor.RED, MagicColor.GREEN};
+            String[] symbols = {"W", "U", "B", "R", "G"};
+            for (int i = 0; i < masks.length; i++) {
+                if (st.origProduceAnyMana() || (produced != null && produced.hasAnyColor(masks[i])))
+                    producedManaColors.add(symbols[i]);
+            }
+            if (producedManaColors.isEmpty() && produced != null && produced.isColorless()) producedManaColors.add("C");
+        }
+        ref.put("producedManaColors", producedManaColors);
         // Emblem flag (additive): drives the battlefield-side effect icon in the browser.
         if (cv.isEmblem()) ref.put("isEmblem", true);
 
@@ -249,7 +280,7 @@ public final class GameViewSerializer {
         ref.put("types", types);
 
         // P/T only meaningful for creatures; contract uses "" otherwise.
-        if (isCreature && st != null) {
+        if (st != null && (isCreature || st.hasPrintedPT())) {
             ref.put("power", String.valueOf(st.getPower()));
             ref.put("toughness", String.valueOf(st.getToughness()));
         } else {

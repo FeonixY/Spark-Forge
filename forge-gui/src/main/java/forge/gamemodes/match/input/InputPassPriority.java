@@ -86,6 +86,8 @@ public class InputPassPriority extends InputSyncronizedBase {
     /** {@inheritDoc} */
     @Override
     public final void showMessage() {
+        if (getController().getGui().isFullControlEnabled()
+                || getController().getGui().usesSimplifiedInteraction()) { showNormalPrompt(); return; }
         if (!isAlreadyYielding()) {
             // Suppress one prompt after a yield ends — avoids "yielded → ended → yield again?" loop
             if (getController().getYieldController().getBoolPref(FPref.YIELD_SUPPRESS_AFTER_END)
@@ -132,6 +134,8 @@ public class InputPassPriority extends InputSyncronizedBase {
 
         showNormalPrompt();
     }
+
+    public boolean isShowingYieldSuggestion() { return pendingSuggestion != null; }
 
     private void showYieldSuggestionPrompt() {
         // State may have flipped between the initial check and now (e.g. async multiplayer click).

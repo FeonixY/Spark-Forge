@@ -365,6 +365,20 @@ public final class InputSelectTargets extends InputSyncronizedBase {
         addTarget(player);
     }
 
+    /** Read-only player candidates, using the same constraints as selection. */
+    public List<forge.game.player.PlayerView> getSelectablePlayerViews() {
+        final List<forge.game.player.PlayerView> result = new ArrayList<>();
+        for (Player candidate : getController().getGame().getPlayers().threadSafeIterable()) {
+            if (targets.contains(candidate) || (!candidate.hasLost() && !mustTargetFiltered
+                    && sa.canTarget(candidate) && (filter == null || filter.test(candidate))
+                    && !(sa.isSpell() && sa.getHostCard().isAura()
+                         && !candidate.canBeAttached(sa.getHostCard(), sa)))) result.add(candidate.getView());
+        }
+        return result;
+    }
+
+    public CardView getTargetingCard() { return sa.getHostCard().getView(); }
+
     public boolean selectPlayerForMacro(final Player player, final ITriggerEvent triggerEvent) {
         final int oldTargetCount = targets.size();
         onPlayerSelected(player, triggerEvent);

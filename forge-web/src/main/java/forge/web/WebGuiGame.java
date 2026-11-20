@@ -65,8 +65,11 @@ public class WebGuiGame extends AbstractGuiGame {
     /** Receives serialized GameView JSON snapshots. */
     public interface Sink { void onState(String json); }
 
+    private final WebInteraction interaction = new WebInteraction(this);
     private volatile Sink sink;
     private volatile PlayerView humanView;
+    private volatile WebPresentation presentation;
+    private forge.game.Game presentationGame;
 
     // Latest interaction state, folded into the "prompt"/"actions" of each push.
     private volatile String promptText = "";
@@ -174,13 +177,52 @@ public class WebGuiGame extends AbstractGuiGame {
         if (d != null) {
             root.put("decision", d.descriptor);
         }
+        WebInteraction.Snapshot request = interaction.snapshot();
+        root.put("protocolVersion", 2);
+        root.put("stateVersion", request.version());
+        root.put("interaction", request.descriptor());
+        WebPresentation visuals = presentation;
+        if (visuals != null) root.put("presentation", visuals.snapshot());
+        // Action labels remain available for older renderers; modern clients use the request.
+        if (!Boolean.TRUE.equals(request.descriptor().get("ready")) || pending != null) root.put("actions", List.of());
         return Json.write(root);
     }
+
+    Map<String, Object> pendingDescriptor() { Decision d = pending; return d == null ? null : d.descriptor; }
+    boolean isCancelEnabled() { return cancelEnabled; }
+    String okButtonLabel() { return okLabel; }
+    String cancelButtonLabel() { return cancelLabel; }
+    String prompt() { return promptText; }
+    void executeInput(Runnable action) {
+        if (!stopped) try { inputExec.execute(action); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+    void pushInteractionState() {
+        if (sink != null && !stopped) try { pushExec.execute(this::doPush); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+    void sendInteractionEvent(Map<String, Object> event) {
+        if (sink != null && !stopped) try { pushExec.execute(() -> {
+            Sink s = sink; if (s != null && !stopped) s.onState(Json.write(event));
+        }); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    }
+    public void submitCommand(Map<String, Object> command) { interaction.submit(command); }
+    public void setInteractionPolicy(Map<String, Object> policy) { interaction.setPolicy(policy); }
+    public void previewCast(Map<String, Object> message) { interaction.previewCast(message); }
+    @Override public boolean isFullControlEnabled() { return interaction.fullControl(); }
+    @Override public boolean usesSimplifiedInteraction() { return true; }
+
+    @Override public boolean shouldAutoPassPriority(PlayerView turnPlayer, forge.game.phase.PhaseType phase,
+            boolean stackEmpty, boolean ownStack, boolean hasActions, boolean floatingMana) {
+        boolean mine = humanView != null && humanView.equals(turnPlayer);
+        return WebPriorityPolicy.shouldPass(interaction.fullControl(), isExplicitStop(turnPlayer, phase),
+                floatingMana, mine, phase, stackEmpty, ownStack, hasActions);
+    }
+    @Override public void onInputReady(forge.gamemodes.match.input.Input input) { interaction.inputReady(input); }
 
     // Hand serialization+send to the per-connection push thread so the calling thread —
     // usually the shared Swing EDT running a state callback — returns immediately and stays
     // free to register the next input. Never build the (heavy) JSON on the EDT.
     private void pushState() {
+        interaction.requestRefresh();
         if (sink == null || stopped) return;
         try { pushExec.execute(this::doPush); }
         catch (Exception ignored) { /* executor stopping */ }
@@ -297,12 +339,13 @@ public class WebGuiGame extends AbstractGuiGame {
             inputExec.submit(() -> { try { if (c != null) c.concede(); } catch (Exception ignored) {} });
         } catch (Exception ignored) {}
         inputExec.shutdown();        // run the queued concede, then stop accepting work
+        interaction.stop();
         pushExec.shutdownNow();      // drop any pending frame builds for this closed connection
     }
 
     public boolean isStopped() { return stopped; }
 
-    private IGameController firstController() {
+    IGameController firstController() {
         IGameController c = getGameController(humanView);
         return c != null ? c : getGameController();
     }
@@ -391,15 +434,13 @@ public class WebGuiGame extends AbstractGuiGame {
      * Used to hold a selectPlayer until the input is registered (en-US prompts).
      */
     private boolean targetInputReady() {
-        if (isSelecting()) return true;
-        String p = promptText;
-        if (p == null) return false;
-        String s = p.toLowerCase();
-        return s.contains("target") || s.contains("defender");
+        var input = interaction.currentInput();
+        return input instanceof forge.gamemodes.match.input.InputSelectTargets
+                || input instanceof forge.gamemodes.match.input.InputAttack;
     }
 
     /** Map a browser player token ("you"/"opp"/"p1"/"p2") to a PlayerView. */
-    private PlayerView resolvePlayer(String token) {
+    PlayerView resolvePlayer(String token) {
         if (token == null) return null;
         GameView gv = getGameView();
         List<PlayerView> players = new ArrayList<>();
@@ -471,7 +512,7 @@ public class WebGuiGame extends AbstractGuiGame {
     }
 
     /** Locate a CardView by Forge id across all visible zones + the stack. */
-    private CardView findCard(int id) {
+    CardView findCard(int id) {
         GameView gv = getGameView();
         if (gv == null || gv.getPlayers() == null) return null;
         for (PlayerView pv : gv.getPlayers()) {
@@ -612,8 +653,41 @@ public class WebGuiGame extends AbstractGuiGame {
     protected void updateCurrentPlayer(PlayerView player) { pushState(); }
 
     @Override
+    public void setGameController(PlayerView player, IGameController controller) {
+        super.setGameController(player, controller);
+        configureWebController(controller);
+    }
+
+    @Override
+    public void setOriginalGameController(PlayerView player, IGameController controller) {
+        super.setOriginalGameController(player, controller);
+        configureWebController(controller);
+    }
+
+    private void configureWebController(IGameController controller) {
+        if (controller instanceof forge.player.PlayerControllerHuman human) {
+            var yields = human.getYieldController();
+            // Per-controller overrides: the web policy owns automated priority. Do not
+            // inherit a desktop user's saved yields or sleeps into an online session.
+            yields.setPref(forge.localinstance.properties.ForgePreferences.FPref.YIELD_AUTO_PASS_NO_ACTIONS, "false");
+            yields.setPref(forge.localinstance.properties.ForgePreferences.FPref.YIELD_DECLINE_SCOPE_STACK_YIELD, "NEVER");
+            yields.setPref(forge.localinstance.properties.ForgePreferences.FPref.YIELD_DECLINE_SCOPE_NO_ACTIONS, "NEVER");
+            yields.setPref(forge.localinstance.properties.ForgePreferences.FPref.YIELD_SKIP_PHASE_DELAY, "true");
+            yields.setPref(forge.localinstance.properties.ForgePreferences.FPref.YIELD_SKIP_RESOLVE_DELAY, "true");
+        }
+    }
+
+    @Override
     public void setGameView(GameView gameView) {
         super.setGameView(gameView);
+        if (gameView == null) {
+            presentation = null;
+            presentationGame = null;
+        } else if (gameView.getGame() != null && gameView.getGame() != presentationGame) {
+            presentationGame = gameView.getGame();
+            presentation = new WebPresentation(gameView, () -> humanView, this::pushState);
+            presentationGame.subscribeToEvents(presentation);
+        }
         pushState();
     }
 
@@ -648,12 +722,8 @@ public class WebGuiGame extends AbstractGuiGame {
             inputEpoch.incrementAndGet();
         }
 
-        // NOTE: mana auto-pay is OPTIONAL, not forced. When Forge offers its "Auto"
-        // button (a legal auto-payment exists), we simply surface it as the OK action
-        // (buildActions() carries the "Auto" label through). The browser shows it as a
-        // clickable "自动支付" button; the engine only auto-taps when the PLAYER clicks it
-        // (doAction("pass") -> selectButtonOk). Manual land-tapping via select stays
-        // available for players who want to choose which lands pay.
+        // Typed payment requests and policy automation are published once the EDT
+        // finishes this Input's callbacks; no matching of translated button labels.
         pushState();
     }
 
@@ -673,10 +743,18 @@ public class WebGuiGame extends AbstractGuiGame {
         pushState();
     }
 
+    @Override public void setWeaklySelectable(Iterable<CardView> cards) {
+        super.setWeaklySelectable(cards); pushState();
+    }
+    @Override public void clearWeaklySelectable() { super.clearWeaklySelectable(); pushState(); }
+    @Override public void setHighlighted(Iterable<GameEntityView> entities, boolean selected) {
+        super.setHighlighted(entities, selected); pushState();
+    }
+
     @Override public void showCombat() { pushState(); }
     @Override public void updateStack() { pushState(); }
-    @Override public void updatePhase(boolean saveState) { pushState(); }
-    @Override public void updateTurn(PlayerView player) { pushState(); }
+    @Override public void updatePhase(boolean saveState) { interaction.phaseChanged(); pushState(); }
+    @Override public void updateTurn(PlayerView player) { interaction.phaseChanged(); pushState(); }
     @Override public void updateCards(Iterable<CardView> cards) { pushState(); }
     @Override public void updateManaPool(Iterable<PlayerView> manaPoolUpdate) { pushState(); }
     @Override public void updateLives(Iterable<PlayerView> livesUpdate) { pushState(); }
@@ -712,42 +790,29 @@ public class WebGuiGame extends AbstractGuiGame {
         System.err.println("[err] " + title + ": " + message);
     }
     // ---- priority "stops" (auto-pass) config, sent by the browser ----
-    // A phase is a STOP point (prompt the human) if its PhaseType name is in the relevant set;
-    // otherwise Forge auto-passes that priority window (PlayerControllerHuman.getSpellAbilityToPlay
-    // consults isUiSetToSkipPhase and, with an empty stack, returns null instead of prompting).
-    // This ONLY gates priority windows — InputAttack/InputBlock (declare attackers/blockers) are
-    // separate forced inputs and are never affected. null sets => never skip (default: stop at
-    // every priority, which keeps the headless self-check bot, that pushes explicit passes, working).
-    private volatile java.util.Set<String> stopsMine;   // stop points on MY turn
-    private volatile java.util.Set<String> stopsOpp;    // stop points on the OPPONENT's turn
+    // Explicit stops override automatic priority. Main phases and available responses
+    // are handled by WebPriorityPolicy; declaring combat remains a separate engine input.
+    private volatile java.util.Set<String> stopsMine = java.util.Set.of();
+    private volatile java.util.Set<String> stopsOpp = java.util.Set.of();
 
     /** Browser sets which (phase, whose-turn) priority windows to stop at. Runs on any thread. */
     public void setStops(java.util.Set<String> mine, java.util.Set<String> opp) {
-        this.stopsMine = mine;
-        this.stopsOpp = opp;
+        this.stopsMine = mine == null ? java.util.Set.of() : java.util.Set.copyOf(mine);
+        this.stopsOpp = opp == null ? java.util.Set.of() : java.util.Set.copyOf(opp);
+        interaction.requestRefresh();
     }
 
-    /** Brief pause before an auto-passed phase so the browser shows the ladder advance step by
-     *  step instead of the game jumping ahead in one burst. Game thread only; never the EDT. */
-    private static final long AUTOPASS_PACE_MS = 110;
+    boolean isExplicitStop(PlayerView playerTurn, forge.game.phase.PhaseType phase) {
+        if (phase == null) return false;
+        boolean mine = humanView != null && playerTurn != null && playerTurn.getId() == humanView.getId();
+        java.util.Set<String> stops = mine ? stopsMine : stopsOpp;
+        return stops != null && stops.contains(phase.name());
+    }
 
     @Override
     public boolean isUiSetToSkipPhase(PlayerView playerTurn, forge.game.phase.PhaseType phase) {
-        // true => skip (auto-pass) this empty-stack priority window; false => stop and prompt.
-        // Forge's PlayerControllerHuman.getSpellAbilityToPlay consults this before creating
-        // InputPassPriority (only when the stack is empty), so this never affects declare
-        // attackers/blockers or stack responses — exactly the desired "priority stops" behaviour.
-        if (stopsMine == null && stopsOpp == null) return false; // no config -> always stop
-        boolean myTurn = humanView != null && playerTurn != null
-                && playerTurn.getId() == humanView.getId();
-        java.util.Set<String> stops = myTurn ? stopsMine : stopsOpp;
-        boolean skip = stops != null && !stops.contains(phase.name()); // stop only at configured phases
-        if (skip && !stopped && MatchBootstrap.onGameThread()) {
-            // Pace the auto-pass so each skipped step is briefly visible; called once per priority
-            // window on the game thread, so it never blocks the EDT or the push/serialize thread.
-            try { Thread.sleep(AUTOPASS_PACE_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        }
-        return skip;
+        // The game-thread priority policy above also considers available responses.
+        return false;
     }
 
     @Override

@@ -361,6 +361,9 @@ public abstract class PlayerController {
     public Set<FullControlFlag> getFullControl() {
         return fullControls;
     }
+    /** London clients may present the full redraw before choosing which cards to bottom. */
+    public boolean deferMulliganTuckUntilKeep() { return false; }
+
     public boolean isFullControl(FullControlFlag f) {
         return fullControls.contains(f);
     }

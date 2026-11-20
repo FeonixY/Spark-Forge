@@ -23,7 +23,22 @@ public class LondonMulligan extends AbstractMulligan {
     @Override
     public void mulliganDraw() {
         player.drawCards(handSizeAfterNextMulligan());
-        int tuckingCards = tuckCardsDuringMulligan();
+        if (!player.getController().deferMulliganTuckUntilKeep()) {
+            tuckHand();
+        }
+    }
+
+    @Override
+    public void keep() {
+        if (kept) return;
+        if (player.getController().deferMulliganTuckUntilKeep() && tuckCardsDuringMulligan() > 0) {
+            tuckHand();
+        }
+        super.keep();
+    }
+
+    private void tuckHand() {
+        int tuckingCards = Math.min(tuckCardsDuringMulligan(), player.getCardsIn(ZoneType.Hand).size());
         CardCollection hand = new CardCollection(player.getCardsIn(ZoneType.Hand));
 
         for (final Card c : player.getController().tuckCardsViaMulligan(hand, tuckingCards)) {

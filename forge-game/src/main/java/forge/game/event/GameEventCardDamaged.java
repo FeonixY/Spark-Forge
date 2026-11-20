@@ -2,7 +2,11 @@ package forge.game.event;
 
 import forge.game.card.CardView;
 
-public record GameEventCardDamaged(CardView card, CardView source, int amount, DamageType type) implements GameEvent {
+public record GameEventCardDamaged(CardView card, CardView source, int amount, DamageType type, boolean combat) implements GameEvent {
+
+    public GameEventCardDamaged(CardView card, CardView source, int amount, DamageType type) {
+        this(card, source, amount, type, false);
+    }
 
     public enum DamageType {
         Normal, 

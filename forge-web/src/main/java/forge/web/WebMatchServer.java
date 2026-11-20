@@ -123,6 +123,16 @@ public class WebMatchServer extends WebSocketServer {
         WebGuiGame gui = s.gui;
         if (gui == null) return; // no game yet; ignore stray actions
 
+        if ("policy".equals(id)) {
+            gui.setInteractionPolicy(msg);
+            return;
+        }
+        if ("previewCast".equals(id)) { gui.previewCast(msg); return; }
+        if (msg.get("commandId") != null) {
+            gui.submitCommand(msg);
+            return;
+        }
+
         if ("decide".equals(id)) {
             long reqId = longOf(msg.get("reqId"));
             int[] picks = intArray(msg.get("picks"));

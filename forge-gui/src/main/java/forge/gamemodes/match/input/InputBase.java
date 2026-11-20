@@ -77,6 +77,7 @@ public abstract class InputBase implements java.io.Serializable, Input {
         finished = false;
         controller.cancelAwaitNextInput();
         showMessage();
+        controller.getGui().onInputReady(this);
     }
 
     protected abstract void showMessage();

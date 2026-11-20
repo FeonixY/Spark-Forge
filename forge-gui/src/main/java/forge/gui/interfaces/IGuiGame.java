@@ -57,6 +57,18 @@ public interface IGuiGame {
     default void setGameView(GameView gameView, long sequenceNumber) {
         setGameView(gameView);
     }
+    /** Retain manual priority and payment choices for a renderer-controlled full-control mode. */
+    default boolean isFullControlEnabled() { return false; }
+
+    /** A compact client owns normal priority pacing. */
+    default boolean usesSimplifiedInteraction() { return false; }
+
+    default boolean shouldAutoPassPriority(PlayerView turnPlayer, PhaseType phase,
+            boolean stackEmpty, boolean ownStack, boolean hasActions, boolean floatingMana) { return false; }
+
+    /** Called after an Input has finished publishing its initial controls on the EDT. */
+    default void onInputReady(forge.gamemodes.match.input.Input input) { }
+
     void setGameView(GameView gameView);
     GameView getGameView();
 
