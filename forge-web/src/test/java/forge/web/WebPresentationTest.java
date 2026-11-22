@@ -188,6 +188,32 @@ public class WebPresentationTest {
         var input=new InputChooseStartingPlayer((PlayerControllerHuman)player.getController(),"Play or draw?","Play","Draw",false);
         assertFalse(input.isFirstGame());input.selectButtonCancel();assertFalse(input.getResult());
     }
+    @Test public void floatingManaAffordabilityChecksNeverReplayProduction() {
+        game.setAge(GameStage.Play);
+        game.getPhaseHandler().devModeSet(PhaseType.MAIN1,player);
+        game.getPhaseHandler().onStackResolved();
+        Card forest=add("Forest",player,ZoneType.Battlefield);
+        forest.setTapped(true);
+        Card elf=add("Llanowar Elves",player,ZoneType.Hand);
+        Card bear=add("Grizzly Bears",player,ZoneType.Hand);
+        var mana=new Mana(MagicColor.GREEN,forest,null,player);
+        game.subscribeToEvents(history);
+        player.getManaPool().addMana(mana);
+        long sequence=((Number)history.snapshot().get("sequence")).longValue();
+        assertEquals(sequence,1L,"The actual tap produces exactly one mana event");
+        for(int i=0;i<8;i++) {
+            assertTrue(WebCardDisplay.canCastNow(elf,player),"Pool fully pays G");
+            assertFalse(WebCardDisplay.canCastNow(bear,player),"Pool cannot fully pay 1G");
+            assertSame(player.getManaPool().iterator().next(),mana);
+            assertEquals(player.getManaPool().totalMana(),1);
+        }
+        assertEquals(((Number)history.snapshot().get("sequence")).longValue(),sequence,
+                "UI affordability simulation must not emit remove/refund production events");
+        player.getManaPool().removeMana(mana);
+        player.getManaPool().addMana(mana);
+        assertEquals(((Number)history.snapshot().get("sequence")).longValue(),sequence+1,
+                "A real refund still emits an event");
+    }
     @SuppressWarnings("unchecked") private List<Map<String,Object>> events() {
         return (List<Map<String,Object>>)history.snapshot().get("events");
     }

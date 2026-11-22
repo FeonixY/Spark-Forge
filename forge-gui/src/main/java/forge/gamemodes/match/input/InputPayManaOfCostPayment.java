@@ -29,7 +29,7 @@ public class InputPayManaOfCostPayment extends InputPayMana {
         if (spellAbility.getPayCosts().isMandatory()) {
             List<Mana> refund = new ArrayList<>();
             mandatory = payer.getManaPool().payManaCostFromPool(new ManaCostBeingPaid(cost), spellAbility, true, refund);
-            payer.getManaPool().refundMana(refund);
+            payer.getManaPool().refundMana(refund, true);
         }
 
         // Set Mana cost being paid for SA to be able to reference it later

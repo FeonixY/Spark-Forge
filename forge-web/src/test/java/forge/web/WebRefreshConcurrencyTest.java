@@ -88,6 +88,27 @@ public class WebRefreshConcurrencyTest {
         assertFalse(gui.hasPendingDecision());assertTrue(probe.scans.isEmpty());
     }
 
+    @Test public void slowStateWriterCoalescesBurstsAndKeepsTheLatestSnapshot() throws Exception {
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
+        var writes=new java.util.concurrent.atomic.AtomicInteger();
+        var latest=new java.util.concurrent.atomic.AtomicReference<String>();
+        gui.setSink(json->{
+            latest.set(json);
+            if(writes.incrementAndGet()==1){entered.countDown();try{release.await(5,TimeUnit.SECONDS);}
+                catch(InterruptedException e){Thread.currentThread().interrupt();}}
+        });
+        assertTrue(entered.await(5,TimeUnit.SECONDS));
+        try { for(int i=0;i<10000;i++)gui.pushInteractionState(); }
+        finally { release.countDown(); }
+        await(()->writes.get()>=2);
+        // The following event is a FIFO barrier on the same writer.
+        var done=new CountDownLatch(1);
+        gui.setSink(json->{latest.set(json);writes.incrementAndGet();if(json.contains("push-barrier"))done.countDown();});
+        gui.sendInteractionEvent(Map.of("status","push-barrier"));
+        assertTrue(done.await(5,TimeUnit.SECONDS));
+        assertTrue(writes.get()<=4,"A 10,000-update burst must not enqueue 10,000 snapshots");
+    }
+
     @SuppressWarnings("unchecked") private Map<String,Object> descriptor() {
         return (Map<String,Object>)((Map<?,?>)Json.parse(gui.buildJson())).get("interaction");
     }

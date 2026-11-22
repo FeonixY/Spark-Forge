@@ -798,7 +798,7 @@ public class ComputerUtilMana {
 
         // The cost is still unpaid, so refund the mana and report
         if (!cost.isPaid()) {
-            manapool.refundMana(manaSpentToPay);
+            manapool.refundMana(manaSpentToPay, test);
             if (test) {
                 resetPayment(paymentList);
                 // TODO should probably only record when canPlayAndPayFor
@@ -815,7 +815,7 @@ public class ComputerUtilMana {
         }
 
         if (test) {
-            manapool.refundMana(manaSpentToPay);
+            manapool.refundMana(manaSpentToPay, test);
             resetPayment(paymentList);
         }
 

@@ -255,7 +255,9 @@ public class ManaPool extends ManaConversionMatrix implements Iterable<Mana> {
         }
         // only pay mana into manaCost when the Mana could be removed from the Mana pool
         // if the mana wasn't in the mana pool then something is wrong
-        if (!removeMana(mana)) {
+        // A prediction reserves pool mana temporarily, without publishing a real
+        // spend/refund pair to UI, sound and production-event observers.
+        if (!(test ? removeManaNoEvent(mana) : removeMana(mana))) {
             return false;
         }
         manaCost.payMana(mana, this);
@@ -305,8 +307,14 @@ public class ManaPool extends ManaConversionMatrix implements Iterable<Mana> {
         return true;
     }
 
-    public void refundMana(List<Mana> manaSpent) {
-        addMana(manaSpent);
+    public void refundMana(List<Mana> manaSpent) { refundMana(manaSpent, false); }
+
+    public void refundMana(List<Mana> manaSpent, boolean test) {
+        if (test) {
+            for (Mana mana : manaSpent) addManaNoEvent(mana);
+        } else {
+            addMana(manaSpent);
+        }
         manaSpent.clear();
     }
 
@@ -355,7 +363,7 @@ public class ManaPool extends ManaConversionMatrix implements Iterable<Mana> {
         if (cost.isPaid()) {
             // refund any mana taken from mana pool when test
             if (test) {
-                refundMana(manaSpentToPay);
+                refundMana(manaSpentToPay, true);
             }
             return true;
         }

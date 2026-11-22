@@ -12,6 +12,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -98,6 +99,7 @@ public class WebGuiGame extends AbstractGuiGame {
                 t.setDaemon(true);
                 return t;
             });
+    private final AtomicBoolean statePushQueued = new AtomicBoolean();
     private volatile boolean stopped = false;
 
     // Monotonic id bumped whenever a fresh "your turn to act" prompt appears,
@@ -196,8 +198,20 @@ public class WebGuiGame extends AbstractGuiGame {
     void executeInput(Runnable action) {
         if (!stopped) try { inputExec.execute(action); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
     }
-    void pushInteractionState() {
-        if (sink != null && !stopped) try { pushExec.execute(this::doPush); } catch (java.util.concurrent.RejectedExecutionException ignored) { }
+    void pushInteractionState() { enqueueStatePush(); }
+
+    // Snapshots describe the latest state. Keep at most one pending build while
+    // the writer is busy; the presentation journal retains ordered game events.
+    private void enqueueStatePush() {
+        if (sink == null || stopped || !statePushQueued.compareAndSet(false, true)) return;
+        try {
+            pushExec.execute(() -> {
+                statePushQueued.set(false);
+                if (!stopped) doPush();
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            statePushQueued.set(false);
+        }
     }
     void sendInteractionEvent(Map<String, Object> event) {
         if (sink != null && !stopped) try { pushExec.execute(() -> {
@@ -223,9 +237,7 @@ public class WebGuiGame extends AbstractGuiGame {
     // free to register the next input. Never build the (heavy) JSON on the EDT.
     private void pushState() {
         interaction.requestRefresh();
-        if (sink == null || stopped) return;
-        try { pushExec.execute(this::doPush); }
-        catch (Exception ignored) { /* executor stopping */ }
+        enqueueStatePush();
     }
 
     // Synchronized so the single push thread's writes never interleave (well-formed frames).
