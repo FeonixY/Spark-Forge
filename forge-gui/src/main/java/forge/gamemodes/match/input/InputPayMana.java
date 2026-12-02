@@ -48,7 +48,8 @@ public abstract class InputPayMana extends InputSyncronizedBase {
     private CardCollection autoPayManaSources = null;
     private boolean autoPayManaSourcesKnown = false;
 
-    private boolean locked = false;
+    // The web input worker also reads this while mana work runs on a Game thread.
+    private volatile boolean locked = false;
 
     protected InputPayMana(final PlayerControllerHuman controller, final SpellAbility saPaidFor0, final Player player0, final boolean effect) {
         super(controller);

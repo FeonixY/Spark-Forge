@@ -127,7 +127,8 @@ final class WebInteraction {
         Map<String, Object> d = new LinkedHashMap<>();
         Map<String, Object> decision = gui.pendingDescriptor();
         String kind = decision == null ? kind(input) : "decision";
-        boolean ready = decision != null || (!"waiting".equals(kind) && input == readyInput && gv != null && !gv.isGameOver());
+        boolean ready = decision != null || (!"waiting".equals(kind) && input == readyInput && gv != null && !gv.isGameOver()
+                && !(input instanceof InputPayMana payment && payment.isActivatingManaAbility()));
         d.put("kind", kind); d.put("ready", ready);
         d.put("canConfirm", ready && decision == null && gui.isOkEnabled());
         d.put("canCancel", ready && decision == null && gui.isCancelEnabled());
@@ -247,13 +248,16 @@ final class WebInteraction {
         if (decision != null) d.put("decisionId", decision.get("reqId"));
         d.put("policy", policy());
         // Cost prediction can touch the live tracker's delayed properties. Only
-        // evaluate while the game is parked on our presented input, on the same
+        // evaluate while the game is parked on our priority input, on the same
         // worker that serializes commands and forecasts. Never scan during AI
         // turns, transitions, or a modal decision.
         // Only the viewer's hand and public nonbattlefield cards can receive estimates.
         Map<String, Object> cardDisplay = new LinkedHashMap<>();
         List<String> affordable = new ArrayList<>();
-        if (ready && p != null && gv != null && !gv.isGameOver() && decision == null
+        // A presented payment remains current while its automatic mana work runs
+        // on a Game worker. Target/cost inputs likewise belong to an in-flight
+        // cast. Forecasting then can mutate the same card/Tracker concurrently.
+        if ("priority".equals(kind) && ready && p != null && gv != null && !gv.isGameOver() && decision == null
                 && input == currentInput() && input == readyInput) {
             for (ZoneType zone : List.of(ZoneType.Hand, ZoneType.Graveyard, ZoneType.Exile, ZoneType.Command)) {
                 var cards = p.getPlayer().getView().getCards(zone);

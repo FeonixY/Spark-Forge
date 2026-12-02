@@ -8,6 +8,8 @@ import forge.game.player.*;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.gamemodes.match.input.InputPassPriority;
+import forge.gamemodes.match.input.InputPayManaOfCostPayment;
+import forge.game.mana.ManaCostBeingPaid;
 import forge.model.FModel;
 import forge.player.LobbyPlayerHuman;
 import forge.player.PlayerControllerHuman;
@@ -86,6 +88,46 @@ public class WebRefreshConcurrencyTest {
                 "stateVersion",d.get("version"),"reqId",gui.pendingReqId(),"picks",List.of(0)));
         assertTrue(answer.get(5,TimeUnit.SECONDS));drain();
         assertFalse(gui.hasPendingDecision());assertTrue(probe.scans.isEmpty());
+    }
+
+    @Test public void paymentRefreshNeverScansLiveSpellsWhileAutoPaymentCanRun() throws Exception {
+        gui.setInteractionPolicy(Map.of("autoPay","manual"));drain();probe.scans.clear();
+        Card ranger=Card.fromPaperCard(FModel.getMagicDb().getCommonCards().getCard("Quirion Ranger"),player);
+        player.getZone(ZoneType.Hand).add(ranger);
+        SpellAbility spell=ranger.getFirstSpellAbility();spell.setActivatingPlayer(player);
+        var payment=new InputPayManaOfCostPayment(controller,
+                new ManaCostBeingPaid(spell.getPayCosts().getTotalMana()),spell,player,null,false);
+        controller.getInputQueue().setInput(payment);
+        await(()->"payMana".equals(descriptor().get("kind"))&&Boolean.TRUE.equals(descriptor().get("ready")));
+        drain();
+        try {
+            for(int i=0;i<20;i++)gui.setInteractionPolicy(Map.of("autoPay","manual"));
+            drain();
+            assertTrue(probe.scans.isEmpty(),"Payment callbacks can run on a game worker: UI refresh must not inspect live costs");
+            assertTrue(((Map<?,?>)descriptor().get("cardDisplay")).isEmpty());
+            assertTrue(ranger.isInZone(ZoneType.Hand));assertTrue(game.getStack().isEmpty());
+        } finally { payment.stop(); }
+    }
+
+    @Test public void activeManaWorkCannotPublishAnotherReadyPaymentOrScanLegalActions() throws Exception {
+        gui.setInteractionPolicy(Map.of("autoPay","manual"));drain();
+        Card ranger=Card.fromPaperCard(FModel.getMagicDb().getCommonCards().getCard("Quirion Ranger"),player);
+        player.getZone(ZoneType.Hand).add(ranger);
+        SpellAbility spell=ranger.getFirstSpellAbility();spell.setActivatingPlayer(player);
+        var scans=new java.util.concurrent.atomic.AtomicInteger();
+        var payment=new InputPayManaOfCostPayment(controller,
+                new ManaCostBeingPaid(spell.getPayCosts().getTotalMana()),spell,player,null,false) {
+            @Override public boolean isActivatingManaAbility() { return true; }
+            @Override public String getActivateAction(Card card) { scans.incrementAndGet();return null; }
+        };
+        controller.getInputQueue().setInput(payment);
+        await(()->"payMana".equals(descriptor().get("kind")));drain();
+        try {
+            Map<String,Object> request=descriptor();
+            assertEquals(request.get("ready"),false);assertEquals(request.get("canConfirm"),false);
+            assertEquals(request.get("canCancel"),false);assertEquals(scans.get(),0);
+            assertTrue(((List<?>)request.get("legalCardIds")).isEmpty());
+        } finally { payment.stop(); }
     }
 
     @Test public void slowStateWriterCoalescesBurstsAndKeepsTheLatestSnapshot() throws Exception {
