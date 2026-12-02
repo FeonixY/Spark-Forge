@@ -63,6 +63,38 @@ public interface IGuiGame {
     /** A compact client owns normal priority pacing. */
     default boolean usesSimplifiedInteraction() { return false; }
 
+    /** Card selection stays editable until the player presses the renderer's confirm button. */
+    default boolean requiresCardSelectionConfirmation() { return false; }
+
+    /** Scoped semantic context. Default keeps existing desktop/mobile behavior. */
+    interface DecisionScope extends AutoCloseable { @Override void close(); }
+    default DecisionScope beginDecision(String operation, String api, CardView source, Map<String,String> details) { return () -> {}; }
+    /** Null delegates to the legacy pile picker. Hidden piles contain no card identities. */
+    default Boolean chooseCardPile(List<CardView> first, int firstSize, List<CardView> second, int secondSize) { return null; }
+
+    /** Null keeps successive pile dialogs on renderers without a complete partition view. */
+    default List<List<CardView>> divideCardsIntoPiles(List<CardView> cards, int count) { return null; }
+
+    default Integer chooseStartingHandGroup(List<List<CardView>> hands) { return null; }
+
+    /** Editable repeated modes, submitted together; null keeps successive desktop dialogs. */
+    default List<SpellAbilityView> chooseRepeatedModes(String title, List<SpellAbilityView> choices,
+            int min, int max, List<Integer> costs, int budget) { return null; }
+
+    /** One editable set of modal choices. Null retains the renderer's successive dialogs. */
+    default List<SpellAbilityView> chooseModes(String title, List<SpellAbilityView> choices,
+            int min, int max, boolean allowRepeat, List<Integer> costs, int budget) {
+        return allowRepeat ? chooseRepeatedModes(title, choices, min, max, costs, budget) : null;
+    }
+
+    record LibraryArrangement(List<CardView> top, List<CardView> other) {}
+
+    /** A renderer may combine destination choice and ordering. Null keeps the desktop flow. */
+    default LibraryArrangement arrangeLibraryCards(List<CardView> cards, boolean surveil) { return null; }
+
+    /** Return the chosen position's index (0 or 1), or null for the existing dialogs. */
+    default Integer chooseLibraryPosition(CardView card, int primaryPosition, int alternativePosition) { return null; }
+
     default boolean shouldAutoPassPriority(PlayerView turnPlayer, PhaseType phase,
             boolean stackEmpty, boolean ownStack, boolean hasActions, boolean floatingMana) { return false; }
 
@@ -167,6 +199,9 @@ public interface IGuiGame {
         message(message, "Forge");
     }
     void message(String message, String title);
+
+    /** Optional nonblocking result channel. Returning false keeps the legacy notification. */
+    default boolean showPlayerResult(PlayerView actor, String kind, String value) { return false; }
 
     default void showErrorDialog(final String message) {
         showErrorDialog(message, "Error");

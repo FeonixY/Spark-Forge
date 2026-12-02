@@ -138,6 +138,7 @@ public class SpellAbilityStackInstance implements IIdentifiable, IHasCardView {
             stackDescription = ability.getStackDescription();
             view.updateTargetCards(this);
             view.updateTargetPlayers(this);
+            view.updateTargetSpells(this);
             view.updateText(this);
 
             Set<GameObject> distinctObjects = Sets.newHashSet();

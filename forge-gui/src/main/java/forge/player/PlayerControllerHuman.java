@@ -343,6 +343,27 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         if (remembered != null) {
             return remembered;
         }
+        if (getGui().usesSimplifiedInteraction()) {
+            final List<MagicColor.Color> available = new ArrayList<>(choices);
+            available.remove(MagicColor.Color.COLORLESS);
+            final Map<Byte, Integer> result = new LinkedHashMap<>();
+            final List<String> chosen = new ArrayList<>();
+            final int steps = different ? Math.min(manaAmount, available.size()) : manaAmount;
+            for (int point = 0; point < steps && !available.isEmpty(); point++) {
+                String priorChoices = chosen.isEmpty() ? "[]" : "[\"" + String.join("\",\"", chosen) + "\"]";
+                try (var scope = decisionScope(sa, "manaProduction", Map.of(
+                        "step", String.valueOf(point + 1), "steps", String.valueOf(steps),
+                        "manaAmount", "1", "chosen", priorChoices,
+                        "different", String.valueOf(different)))) {
+                    final MagicColor.Color color = getGui().one("选择法术力", available);
+                    result.merge(color.getColorMask(), 1, Integer::sum);
+                    chosen.add(color.getShortName());
+                    if (different) available.remove(color);
+                }
+            }
+            macros().addRememberedAction(new ManaComboAction(result));
+            return result;
+        }
         final CardView vSource = CardView.get(sa.getHostCard());
         final Map<Object, Integer> vAffected = new LinkedHashMap<>(manaAmount);
         Integer maxAmount = different ? 1 : manaAmount;
@@ -384,6 +405,12 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
         String announceTitle = "X".equals(announce) ? ability.getParamOrDefault("XAnnounceTitle", announce) :
                 ability.getParamOrDefault("AnnounceTitle", announce);
+        if ("X".equals(announce) && getGui().usesSimplifiedInteraction()) {
+            try (var scope = decisionScope(ability, "xValue", Map.of("CanCancel", String.valueOf(cost == null || !cost.isMandatory())))) {
+                return getGui().getInteger(localizer.getMessage("lblChooseAnnounceForCard", announceTitle,
+                        host.getTranslatedName()), min, max, min + 9);
+            }
+        }
         if (cost != null && cost.isMandatory()) {
             return chooseNumber(ability, localizer.getMessage("lblChooseAnnounceForCard", announceTitle,
                     host.getTranslatedName()), min, max);
@@ -451,7 +478,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
 
             final boolean useUiPointAtCard =
-                    FModel.getPreferences().getPrefBoolean(FPref.UI_SELECT_FROM_CARD_DISPLAYS) && !getGui().isLibgdxPort() ?
+                    (getGui().requiresCardSelectionConfirmation() || FModel.getPreferences().getPrefBoolean(FPref.UI_SELECT_FROM_CARD_DISPLAYS)) && !getGui().isLibgdxPort() ?
                             (cz.is(ZoneType.Battlefield) || cz.is(ZoneType.Hand) || cz.is(ZoneType.Library) ||
                                     cz.is(ZoneType.Graveyard) || cz.is(ZoneType.Exile) || cz.is(ZoneType.Flashback) ||
                                     cz.is(ZoneType.Command) || cz.is(ZoneType.Sideboard)) :
@@ -463,9 +490,33 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         return true;
     }
 
+    private IGuiGame.DecisionScope decisionScope(SpellAbility sa, String operation) {
+        return decisionScope(sa, operation, Map.of());
+    }
+
+    private IGuiGame.DecisionScope decisionScope(SpellAbility sa, String operation, Map<String,String> context) {
+        String api = sa == null || sa.getApi() == null ? "" : sa.getApi().name();
+        if (sa != null && sa.getHostCard() != null && "number".equals(operation)
+                && sa.getHostCard().hasKeyword("Read ahead") && "LORE".equals(sa.getParam("CounterType"))) operation = "chapter";
+        Map<String,String> details = new HashMap<>();
+        if (sa != null) for (String key : List.of("Destination", "LibraryPosition", "DestinationAlternative", "LibraryPositionAlternative", "CounterType", "Piles"))
+            if (sa.hasParam(key)) details.put(key, sa.getParam(key));
+        if ("manaProduction".equals(operation) || ("color".equals(operation) && ManaProductionDecision.isProduction(sa))) {
+            operation = "manaProduction";
+            ManaProductionDecision.addDetails(sa, details);
+        }
+        details.putAll(context);
+        return getGui().beginDecision(operation, api, sa == null ? null : CardView.get(sa.getHostCard()), details);
+    }
+
     @Override
     public CardCollectionView chooseCardsForEffect(final CardCollectionView sourceList, final SpellAbility sa,
                                                    final String title, final int min, final int max, final boolean isOptional, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "cards")) {
+        if (sa != null && sa.getApi() == ApiType.TwoPiles) {
+            var piles = tryDivideCardsIntoPiles(sourceList, 2);
+            if (piles != null) return piles.get(0);
+        }
         // If only one card to choose, use a dialog box.
         // Otherwise, use the order dialog to be able to grab multiple cards in one shot
 
@@ -498,6 +549,34 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         endTempShowCards();
         gameCachechoose.addToList(views, choices);
         return choices;
+            }
+    }
+
+    @Override
+    public List<CardCollectionView> divideCardsIntoPiles(CardCollectionView source, SpellAbility sa, int count) {
+        try (var scope = decisionScope(sa, "split")) {
+            var result = tryDivideCardsIntoPiles(source, count);
+            if (result != null) return result;
+        }
+        return super.divideCardsIntoPiles(source, sa, count);
+    }
+
+    private List<CardCollectionView> tryDivideCardsIntoPiles(CardCollectionView source, int count) {
+        tempShowCards(source);
+        try {
+            GameEntityViewMap<Card, CardView> cache = GameEntityView.getMap(source);
+            var piles = getGui().divideCardsIntoPiles(new ArrayList<>(cache.getTrackableKeys()), count);
+            if (piles != null) {
+                List<CardCollectionView> result = new ArrayList<>();
+                for (var views : piles) {
+                    CardCollection pile = new CardCollection();
+                    cache.addToList(views, pile);
+                    result.add(pile);
+                }
+                return result;
+            }
+        } finally { endTempShowCards(); }
+        return null;
     }
 
     /**
@@ -579,14 +658,24 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     public <T extends GameEntity> T chooseSingleEntityForEffect(final FCollectionView<T> optionList,
                                                                 final DelayedReveal delayedReveal, final SpellAbility sa, final String title, final boolean isOptional,
                                                                 final Player targetedPlayer, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "cards")) {
         // Human is supposed to read the message and understand from it what to choose
         if (optionList.isEmpty()) {
+            if (getGui().requiresCardSelectionConfirmation() && delayedReveal != null
+                    && delayedReveal.getZone().size() == 1
+                    && (delayedReveal.getZone().contains(ZoneType.Library) || delayedReveal.getZone().contains(ZoneType.Graveyard))) {
+                tempShow(delayedReveal.getCards());
+                try { getGui().chooseSingleEntityForEffect(title, List.of(), delayedReveal, true); }
+                finally { endTempShowCards(); }
+                return null;
+            }
             if (delayedReveal != null) {
                 reveal(delayedReveal);
             }
             return null;
         }
-        if (!isOptional && optionList.size() == 1) {
+        if (!isOptional && optionList.size() == 1 && (!getGui().requiresCardSelectionConfirmation()
+                || !(optionList.get(0) instanceof Card))) {
             if (delayedReveal != null) {
                 reveal(delayedReveal);
             }
@@ -617,11 +706,13 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return null;
         }
         return gameCacheChoose.get(result);
+            }
     }
 
     @Override
     public <T extends GameEntity> List<T> chooseEntitiesForEffect(final FCollectionView<T> optionList, final int min, final int max,
                                                                   final DelayedReveal delayedReveal, final SpellAbility sa, final String title, final Player targetedPlayer, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "cards")) {
         // useful details for debugging problems with the mass select logic
         Sentry.setExtra("Card", sa.getCardView().toString());
         Sentry.setExtra("SpellAbility", sa.toString());
@@ -639,6 +730,20 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         }
 
         tempShow(optionList);
+        // A single looked-at library card with two library destinations is a
+        // position choice, rather than a search through the surrounding library.
+        if (sa != null && sa.getApi() == ApiType.Dig && min == 0 && max == 1 && optionList.size() == 1
+                && "Library".equals(sa.getParam("DestinationZone"))
+                && "Library".equals(sa.getParamOrDefault("DestinationZone2", "Library"))
+                && optionList.getFirst() instanceof Card card && card.getZone().is(ZoneType.Library)) {
+            int primary = Integer.parseInt(sa.getParamOrDefault("LibraryPosition", "-1"));
+            int alternative = Integer.parseInt(sa.getParamOrDefault("LibraryPosition2", "-1"));
+            Integer position = getGui().chooseLibraryPosition(card.getView(), primary, alternative);
+            if (position != null) {
+                endTempShowCards();
+                return position == 0 ? List.of(optionList.getFirst()) : List.of();
+            }
+        }
         if (useSelectCardsInput(optionList, sa)) {
             final InputSelectEntitiesFromList<T> input = new InputSelectEntitiesFromList<>(this, min, max, optionList, sa);
             input.setCancelAllowed(min == 0);
@@ -658,13 +763,16 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         }
 
         return results;
+            }
     }
 
     @Override
     public int chooseNumber(final SpellAbility sa, final String title, final int min, final int max) {
+        try (var decisionScope = decisionScope(sa, "number")) {
         if (min >= max) {
             return min;
         }
+        if (getGui().usesSimplifiedInteraction()) return getGui().getInteger(title, min, max, false);
         // todo check for X cost or any max value for optional costs like multikicker, etc to determine the correct max value,
         // fixes crash for word of command OutOfMemoryError when selecting a card with announce X or Multikicker since
         // it will build from 0 to Integer.MAX_VALUE...
@@ -682,17 +790,27 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
             return getGui().one(title, choices.build());
         }
+            }
     }
 
     @Override
     public int chooseNumber(final SpellAbility sa, final String title, final List<Integer> choices,
                             final Player relatedPlayer) {
+        try (var decisionScope = decisionScope(sa, "number")) {
         return getGui().one(title, choices);
+            }
     }
 
     @Override
     public SpellAbility chooseSingleSpellForEffect(final List<SpellAbility> spells, final SpellAbility sa,
                                                    final String title, Map<String, Object> params) {
+        boolean dungeonRoom = sa != null && sa.getApi() == ApiType.Venture && !spells.isEmpty()
+                && spells.stream().allMatch(s -> s.hasParam("RoomName") && s.getHostCard().getType().isDungeon());
+        Map<String, String> roomNames = new HashMap<>();
+        if (dungeonRoom) for (SpellAbility spell : spells) {
+            roomNames.put("RoomName." + spell.getId(), spell.getParam("RoomName"));
+        }
+        try (var decisionScope = decisionScope(sa, dungeonRoom ? "dungeonRoom" : "mode", roomNames)) {
         if (spells.size() < 2) {
             return Iterables.getFirst(spells, null);
         }
@@ -706,10 +824,12 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
         // Human is supposed to read the message and understand from it what to choose
         return spellViewCache.get(choice);
+            }
     }
 
     @Override
     public List<SpellAbility> chooseSpellAbilitiesForEffect(List<SpellAbility> spells, SpellAbility sa, String title, int num, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "mode")) {
         List<SpellAbility> result = Lists.newArrayList();
         // create a mapping between a spell's view and the spell itself
         Map<SpellAbilityView, SpellAbility> spellViewCache = SpellAbilityView.getMap(spells);
@@ -732,6 +852,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
         }
         return result;
+            }
     }
 
     /*
@@ -744,6 +865,17 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     @Override
     public boolean confirmAction(final SpellAbility sa, final PlayerActionConfirmMode mode, final String message,
                                  List<String> options, Card cardToShow, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "optional")) {
+        if (mode == PlayerActionConfirmMode.ChangeZoneToAltDestination && cardToShow != null && sa != null
+                && "Library".equals(sa.getParam("Destination")) && "Library".equals(sa.getParam("DestinationAlternative"))) {
+            int primary = AbilityUtils.calculateAmount(sa.getHostCard(), sa.getParamOrDefault("LibraryPosition", "0"), sa);
+            int alternative = Integer.parseInt(sa.getParamOrDefault("LibraryPositionAlternative", "0"));
+            Integer position = getGui().chooseLibraryPosition(cardToShow.getView(), primary, alternative);
+            if (position != null) {
+                recordConfirm(sa, position == 0);
+                return position == 0;
+            }
+        }
         // Another card should be displayed in the prompt on mouse over rather than the SA source
         if (cardToShow != null) {
             tempShowCard(cardToShow);
@@ -759,14 +891,17 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
                 InputConfirm.confirm(this, sa.getHostCard().getView(), sa, message, true, options);
         recordConfirm(sa, result);
         return result;
+            }
     }
 
     @Override
     public boolean confirmBidAction(final SpellAbility sa, final PlayerActionConfirmMode bidlife, final String string,
                                     final int bid, final Player winner) {
+        try (var decisionScope = decisionScope(sa, "optional")) {
         final boolean result = InputConfirm.confirm(this, sa, string + " " + localizer.getMessage("lblHighestBidder") + " " + winner);
         recordConfirm(sa, result);
         return result;
+            }
     }
 
     @Override
@@ -785,6 +920,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public boolean confirmTrigger(final WrappedAbility wrapper) {
+        try (var decisionScope = decisionScope(wrapper, "optional")) {
         final SpellAbility sa = wrapper.getWrappedAbility();
         final Trigger regtrig = wrapper.getTrigger();
         AutoYieldStore.TriggerDecision decision = getTriggerDecision(wrapper.yieldKey());
@@ -826,6 +962,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return this.getGui().confirm(cardView, buildQuestion.toString().replaceAll("\n", " "));
         }
         return InputConfirm.confirm(this, wrapper, buildQuestion.toString());
+            }
     }
 
     @Override
@@ -932,7 +1069,13 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     }
 
     protected void reveal(final CardCollectionView cards, final ZoneType zone, final PlayerView owner, String message, boolean addSuffix) {
+        player.getGame().fireEvent(new forge.game.event.GameEventCardsRevealed(
+                player.getView(), owner, zone, new java.util.ArrayList<>(CardView.getCollection(cards))));
         yieldController.maybeInterruptOnReveal();
+        if (zone == ZoneType.Hand && getGui().usesSimplifiedInteraction()) {
+            getGui().updateRevealedCards(CardView.getCollection(cards));
+            return;
+        }
         if (StringUtils.isBlank(message)) {
             message = localizer.getMessage("lblLookCardInPlayerZone", "{player's}", zone.getTranslatedName().toLowerCase());
         } else if (addSuffix) {
@@ -946,7 +1089,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             tempShowCards(cards);
             TrackableCollection<CardView> collection = CardView.getCollection(cards);
             // Show opponent's hand as a FloatingZone with a minimal OK dialog instead of a names list
-            final boolean useFloatingHandReveal = zone == ZoneType.Hand
+            final boolean useFloatingHandReveal = !getGui().usesSimplifiedInteraction() && zone == ZoneType.Hand
                     && owner != getLocalPlayerView()
                     && FModel.getPreferences().getPrefBoolean(FPref.UI_SELECT_FROM_CARD_DISPLAYS)
                     && !getGui().isLibgdxPort();
@@ -1006,7 +1149,15 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         CardCollection toTop = null;
 
         tempShowCards(topN);
-        if (FModel.getPreferences().getPrefBoolean(FPref.UI_SELECT_FROM_CARD_DISPLAYS) && !getGui().isLibgdxPort()) {
+        final GameEntityViewMap<Card, CardView> webCache = GameEntityView.getMap(topN);
+        final var webArrangement = getGui().arrangeLibraryCards(webCache.getTrackableKeys(), false);
+        if (webArrangement != null) {
+            final GameEntityViewMap<Card, CardView> cache = webCache;
+            toTop = new CardCollection();
+            toBottom = new CardCollection();
+            cache.addToList(webArrangement.top(), toTop);
+            cache.addToList(webArrangement.other(), toBottom);
+        } else if (FModel.getPreferences().getPrefBoolean(FPref.UI_SELECT_FROM_CARD_DISPLAYS) && !getGui().isLibgdxPort()) {
             CardCollectionView cardList = player.getCardsIn(ZoneType.Library);
             ImmutablePair<CardCollection, CardCollection> result =
                     arrangeForMove(localizer.getMessage("lblMoveCardstoToporBbottomofLibrary"), cardList, topN, true, true);
@@ -1050,7 +1201,15 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         CardCollection toTop = null;
 
         tempShowCards(topN);
-        if (topN.size() == 1) {
+        final GameEntityViewMap<Card, CardView> webCache = GameEntityView.getMap(topN);
+        final var webArrangement = getGui().arrangeLibraryCards(webCache.getTrackableKeys(), true);
+        if (webArrangement != null) {
+            final GameEntityViewMap<Card, CardView> cache = webCache;
+            toTop = new CardCollection();
+            toGrave = new CardCollection();
+            cache.addToList(webArrangement.top(), toTop);
+            cache.addToList(webArrangement.other(), toGrave);
+        } else if (topN.size() == 1) {
             final Card c = topN.getFirst();
             final CardView view = CardView.get(c);
 
@@ -1093,6 +1252,12 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         tempShowCard(c);
         getGui().setCard(c.getView());
 
+        Integer position = getGui().chooseLibraryPosition(view, 0, -1);
+        if (position != null) {
+            endTempShowCards();
+            return position == 0;
+        }
+
         boolean result = InputConfirm.confirm(this, view, localizer.getMessage("lblPutCardOnTopOrBottomLibrary", CardTranslation.getTranslatedName(view.getName())),
                 true, List.of(localizer.getMessage("lblTop"), localizer.getMessage("lblBottom")));
 
@@ -1102,6 +1267,16 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public CardCollectionView orderMoveToZoneList(final CardCollectionView cards, final ZoneType destinationZone, final SpellAbility source) {
+        final boolean topOfDeck = orderedMoveToTopOfLibrary(destinationZone, source);
+        Map<String,String> orderContext = new HashMap<>();
+        orderContext.put("OrderDestination", destinationZone.name());
+        orderContext.put("OrderPlacement", destinationZone.isDeck() ? (topOfDeck ? "top" : "bottom") : "first");
+        if (destinationZone.isDeck()) {
+            String position = source != null && source.hasParam("LibraryPosition") ? "LibraryPosition" : "RevealedLibraryPosition";
+            int amount = source != null && source.hasParam(position) ? AbilityUtils.calculateAmount(source.getHostCard(), source.getParam(position), source) : 0;
+            orderContext.put("OrderLibraryPosition", String.valueOf(amount));
+        }
+        try (var decisionScope = decisionScope(source, "order", orderContext)) {
         if (source == null || source.getApi() != ApiType.ReorderZone) {
             if (destinationZone == ZoneType.Graveyard) {
                 switch (FModel.getPreferences().getPref(FPref.UI_ALLOW_ORDER_GRAVEYARD_WHEN_NEEDED)) {
@@ -1127,8 +1302,6 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         tempShowCards(cards);
         GameEntityViewMap<Card, CardView> gameCacheMove = GameEntityView.getMap(cards);
         List<CardView> choices = gameCacheMove.getTrackableKeys();
-
-        boolean topOfDeck = orderedMoveToTopOfLibrary(destinationZone, source);
 
         switch (destinationZone) {
             case Library:
@@ -1169,12 +1342,14 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         CardCollection result = new CardCollection();
         gameCacheMove.addToList(choices, result);
         return result;
+            }
     }
 
     @Override
     public CardCollectionView chooseCardsToDiscardFrom(final Player p, final SpellAbility sa,
                                                        final CardCollection valid, final int min, final int max,
                                                        final CardCollectionView visibleToChooser) {
+        try (var decisionScope = decisionScope(sa, "cards")) {
         boolean optional = min == 0;
 
         if (p != player) {
@@ -1200,6 +1375,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         inp.setMessage(sa.hasParam("AnyNumber") ? localizer.getMessage("lblDiscardUpToNCards") : localizer.getMessage("lblDiscardNCards"));
         inp.showAndWait();
         return new CardCollection(inp.getSelected());
+            }
     }
 
     @Override
@@ -1278,6 +1454,8 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
      */
     @Override
     public Mana chooseManaFromPool(final List<Mana> manaChoices) {
+        try (var decisionScope = decisionScope(null, "mana")) {
+        if (getGui().usesSimplifiedInteraction()) return getGui().one(localizer.getMessage("lblChooseManaToLose"), manaChoices);
         if (!isFullControl(FullControlFlag.ChooseManaPoolShard))
             return manaChoices.get(0);
         // TODO check if there are any special properties?
@@ -1289,6 +1467,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         final String chosen = getGui().one(localizer.getMessage("lblPayManaFromManaPool"), options);
         final String idx = TextUtil.split(chosen, '.')[0];
         return manaChoices.get(Integer.parseInt(idx) - 1);
+            }
     }
 
     /*
@@ -1299,7 +1478,17 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
      */
     @Override
     public String chooseSomeType(final String kindOfType, final SpellAbility sa, final Collection<String> validTypes, final boolean isOptional) {
+        try (var decisionScope = decisionScope(sa, "type")) {
         final List<String> types = Lists.newArrayList(validTypes);
+        if (!isOptional && sa != null && types.size() == 2
+                && types.contains("TopOfLibrary") && types.contains("BottomOfLibrary")) {
+            Integer position = getGui().chooseLibraryPosition(sa.getHostCard().getView(),
+                    types.get(0).equals("TopOfLibrary") ? 0 : -1,
+                    types.get(1).equals("TopOfLibrary") ? 0 : -1);
+            if (position != null) {
+                return types.get(position);
+            }
+        }
         if (kindOfType.equals("Creature")) {
             sortCreatureTypes(types);
         }
@@ -1307,6 +1496,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return getGui().oneOrNone(localizer.getMessage("lblChooseATargetType", kindOfType.toLowerCase()), types);
         }
         return getGui().one(localizer.getMessage("lblChooseATargetType", kindOfType.toLowerCase()), types);
+            }
     }
 
     // sort creature types such that those most prevalent in player's deck are
@@ -1478,6 +1668,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     @Override
     public boolean confirmReplacementEffect(final ReplacementEffect replacementEffect, final SpellAbility effectSA,
                                             GameEntity affected, final String question) {
+        try (var decisionScope = decisionScope(effectSA, "optional")) {
         if (getGui().isLibgdxPort()) {
             CardView cardView;
             SpellAbilityView spellAbilityView = effectSA == null ? null : effectSA.getView();
@@ -1488,6 +1679,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return this.getGui().confirm(cardView, question.replaceAll("\n", " "));
         }
         return InputConfirm.confirm(this, effectSA, question);
+            }
     }
 
     @Override
@@ -1801,6 +1993,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public List<SpellAbility> chooseSaToActivateFromOpeningHand(final List<SpellAbility> usableFromOpeningHand) {
+        try (var decisionScope = decisionScope(null, "opening")) {
         final CardCollection srcCards = new CardCollection();
         for (final SpellAbility sa : usableFromOpeningHand) {
             srcCards.add(sa.getHostCard());
@@ -1826,10 +2019,16 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             }
         }
         return result;
+            }
     }
 
     @Override
     public PlayerZone chooseStartingHand(List<PlayerZone> zones) {
+        try (var decisionScope = decisionScope(null, "opening")) {
+        List<List<CardView>> views = new ArrayList<>();
+        for (PlayerZone zone : zones) views.add(new ArrayList<>(CardView.getCollection(zone.getCards())));
+        Integer group = getGui().chooseStartingHandGroup(views);
+        if (group != null) return zones.get(group);
         // Create new zone objects in the UI temporarily.
         // Spawn a new input dialog, it works by selecting a card in the zone you want and clicking OK
         // The card will then extract the PlayerZone via the card that is chosen and return it to this function
@@ -1838,11 +2037,13 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         final InputChooseStartingHand inp = new InputChooseStartingHand(this, player);
         inp.showAndWait();
         return inp.getSelectedHand();
+            }
     }
 
     @Override
     public boolean chooseBinary(final SpellAbility sa, final String question, final BinaryChoiceType kindOfChoice,
                                 final Boolean defaultVal) {
+        try (var decisionScope = decisionScope(sa, "binary")) {
         final List<String> labels;
         switch (kindOfChoice) {
             case HeadsOrTails:
@@ -1877,6 +2078,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         final boolean result = InputConfirm.confirm(this, sa, question, defaultVal == null || defaultVal, labels);
         recordConfirm(sa, result);
         return result;
+            }
     }
 
     @Override
@@ -1896,6 +2098,15 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         final List<Pair<SpellAbilityStackInstance, GameObject>> chosen = getGui()
                 .getChoices(saSpellskite.getHostCard().getDisplayName(), 1, 1, allTargets, null, targ -> targ.getRight().toString() + " - " + targ.getLeft().getStackDescription());
         return Iterables.getFirst(chosen, null);
+    }
+
+    @Override
+    public boolean notifyOfPlayerResults(List<PlayerResult> results) {
+        boolean handled = true;
+        for (PlayerResult result : results) {
+            handled &= getGui().showPlayerResult(result.player().getView(), result.kind(), result.value());
+        }
+        return handled;
     }
 
     @Override
@@ -1926,6 +2137,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     @Override
     public List<AbilitySub> chooseModeForAbility(final SpellAbility sa, List<AbilitySub> possible, final int min, final int num,
                                                  boolean allowRepeat) {
+        try (var decisionScope = decisionScope(sa, "mode")) {
         if (!allowRepeat && min == num && num == possible.size()) {
             return possible;
         }
@@ -1955,8 +2167,16 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return chosen;
         }
         final List<AbilitySub> chosen = Lists.newArrayListWithCapacity(num);
+        List<SpellAbilityView> modes = Lists.newArrayList(spellViewCache.keySet());
+        List<Integer> costs = modes.stream().map(view -> sa.hasParam("Pawprint")
+                ? AbilityUtils.calculateAmount(spellViewCache.get(view).getHostCard(), spellViewCache.get(view).getParam("Pawprint"), spellViewCache.get(view)) : 1).toList();
+        List<SpellAbilityView> batch;
+        try (var modeScope = getGui().beginDecision(allowRepeat ? "repeat" : "mode", sa.getApi() == null ? "" : sa.getApi().name(), CardView.get(sa.getHostCard()), Map.of())) {
+            batch = getGui().chooseModes(modeTitle, modes, min, num, allowRepeat, costs, num);
+        }
+        if (batch != null) for (SpellAbilityView mode : batch) chosen.add(spellViewCache.get(mode));
         int chosenPawprint = 0;
-        for (int i = 0; i < num; i++) {
+        for (int i = 0; batch == null && i < num; i++) {
             if (sa.hasParam("Pawprint")) {
                 final int tmpPaw = chosenPawprint;
                 spellViewCache.values().removeIf(ab -> Integer.parseInt(ab.getParam("Pawprint")) > num - tmpPaw);
@@ -1964,10 +2184,10 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             final List<SpellAbilityView> choices = Lists.newArrayList(spellViewCache.keySet());
 
             SpellAbilityView a;
-            if (i < min) {
-                a = getGui().one(modeTitle, choices);
-            } else {
-                a = getGui().oneOrNone(modeTitle, choices);
+            try (var modeScope = getGui().beginDecision(allowRepeat ? "repeat" : "mode", sa.getApi() == null ? "" : sa.getApi().name(), CardView.get(sa.getHostCard()),
+                    Map.of("step", String.valueOf(i+1), "steps", String.valueOf(num), "chosen", chosen.toString()))) {
+                if (i < min) a = getGui().one(modeTitle, choices);
+                else a = getGui().oneOrNone(modeTitle, choices);
             }
             if (a == null) {
                 break;
@@ -1988,15 +2208,19 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         }
         macros().addRememberedAction(new ModeChoiceAction(chosenDescriptions));
         return chosen;
+            }
     }
 
     @Override
     public ColorSet chooseColors(final String message, final SpellAbility sa, final int min, final int max, ColorSet options) {
+        try (var decisionScope = decisionScope(sa, "color")) {
         return ColorSet.fromEnums(getGui().getChoices(message, min, max, Lists.newArrayList(options.getOrderedColors())));
+            }
     }
 
     @Override
     public byte chooseColor(final String message, final SpellAbility sa, final ColorSet colors) {
+        try (var decisionScope = decisionScope(sa, "color")) {
         final int cntColors = colors.countColors();
         switch (cntColors) {
             case 0:
@@ -2006,10 +2230,25 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             default:
                 return chooseColorCommon(message, sa == null ? null : sa.getHostCard(), colors, false);
         }
+            }
     }
 
     @Override
     public byte chooseColorAllowColorless(final String message, final Card c, final ColorSet colors) {
+        try (var scope = getGui().beginDecision("color", "", CardView.get(c), Map.of())) {
+            return chooseColorAllowColorlessCommon(message, c, colors);
+        }
+    }
+
+    @Override
+    public byte chooseColorAllowColorless(final String message, final Card c, final ColorSet colors, final SpellAbility sa) {
+        if (sa == null) return chooseColorAllowColorless(message, c, colors);
+        try (var scope = decisionScope(sa, "color")) {
+            return chooseColorAllowColorlessCommon(message, c, colors);
+        }
+    }
+
+    private byte chooseColorAllowColorlessCommon(final String message, final Card c, final ColorSet colors) {
         final int cntColors = 1 + colors.countColors();
         switch (cntColors) {
             case 1:
@@ -2030,7 +2269,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return remembered;
         }
         final byte result;
-        if (choices.size() > 2) {
+        if (choices.size() > 2 || getGui().usesSimplifiedInteraction()) {
             result = getGui().one(message, choices).getColorMask();
         } else {
             final int idxChosen = InputConfirm.confirm(this, CardView.get(c), message, true, choices.stream().map(MagicColor.Color::getTranslatedName).collect(Collectors.toList()))
@@ -2045,6 +2284,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     @Override
     public ICardFace chooseSingleCardFace(final SpellAbility sa, final String message, final Predicate<ICardFace> cpp,
                                           final String name) {
+        try (var decisionScope = decisionScope(sa, "name")) {
         List<CardFaceView> choices = FModel.getMagicDb().getCommonCards().streamAllFaces()
                 .filter(cpp)
                 .map(CardFaceView::new)
@@ -2052,44 +2292,55 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
                 .collect(Collectors.toList());
         CardFaceView cardFaceView = getGui().one(message, choices);
         return StaticData.instance().getCommonCards().getFaceByName(cardFaceView.getName());
+            }
     }
 
     @Override
     public ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
+        try (var decisionScope = decisionScope(sa, sa != null && sa.getApi() == ApiType.Venture ? "dungeon" : "name")) {
         Map<CardFaceView, ICardFace> mapped = faces.stream().collect(Collectors.toMap(CardFaceView::new, Function.identity(), (a, b) -> a, TreeMap::new));
         CardFaceView chosen = getGui().one(message, Lists.newArrayList(mapped.keySet()));
         return mapped.get(chosen);
+            }
     }
 
     @Override
     public CounterType chooseCounterType(final List<CounterType> options, final SpellAbility sa, final String prompt,
                                          Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "keyword")) {
         if (options.size() <= 1) {
             return Iterables.getFirst(options, null);
         }
         return getGui().one(prompt, options);
+            }
     }
 
     @Override
     public CardState chooseSingleCardState(SpellAbility sa, List<CardState> states, String message, Map<String, Object> params) {
+        try (var decisionScope = decisionScope(sa, "state")) {
         if (states.size() <= 1) {
             return Iterables.getFirst(states, null);
         }
         Map<CardStateView, CardState> cache = CardView.getStateMap(states);
         CardStateView chosen = getGui().one(message, Lists.newArrayList(cache.keySet()));
         return cache.get(chosen);
+            }
     }
 
     @Override
     public String chooseKeywordForPump(final List<String> options, final SpellAbility sa, final String prompt, final Card tgtCard) {
+        try (var decisionScope = decisionScope(sa, "keyword")) {
         if (options.size() <= 1) {
             return Iterables.getFirst(options, null);
         }
         return getGui().one(prompt, options);
+            }
     }
 
     @Override
     public boolean confirmPayment(final CostPart costPart, final String question, SpellAbility sa) {
+        try (var decisionScope = decisionScope(sa, "optional", costPart instanceof forge.game.cost.CostPartMana mana
+                ? Map.of("ActionQuestion", "是否支付 " + mana.getMana().toString() + "？") : Map.of())) {
         if (getGui().isLibgdxPort()) {
             CardView cardView;
             try {
@@ -2108,6 +2359,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
                 macros().addRememberedAction(new PayCostAction(sa.getCardView()));
             }
             return result;
+        }
         }
     }
 
@@ -2272,6 +2524,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        try (var decisionScope = decisionScope(null, "triggerOrder")) {
         if (activePlayerSAs.size() < 2)
             return activePlayerSAs;
         boolean needPrompt = !activePlayerSAs.get(0).isTrigger();
@@ -2366,6 +2619,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
         }
         macros().addRememberedAction(new StackOrderAction(describeAbilityOrder(orderedSAs)));
         return orderedSAs;
+            }
     }
 
     private String trimStackContext(final String description) {
@@ -2535,6 +2789,17 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
     @Override
     public boolean chooseCardsPile(final SpellAbility sa, final CardCollectionView pile1,
                                    final CardCollectionView pile2, final String faceUp) {
+        try (var decisionScope = decisionScope(sa, "pile")) {
+        // Grant exactly the piles this choice exposes; the transport still checks its recipient.
+        if(faceUp.equals("False"))tempShowCards(pile1);
+        if(!faceUp.equals("True"))tempShowCards(pile2);
+        Boolean webPile;
+        try {
+            webPile = getGui().chooseCardPile(
+                faceUp.equals("False") ? new ArrayList<>(CardView.getCollection(pile1)) : List.of(), pile1.size(),
+                !faceUp.equals("True") ? new ArrayList<>(CardView.getCollection(pile2)) : List.of(), pile2.size());
+        } finally { endTempShowCards(); }
+        if (webPile != null) return webPile;
         final String p1Str = TextUtil.concatNoSpace("-- Pile 1 (", String.valueOf(pile1.size()), " cards) --");
         final String p2Str = TextUtil.concatNoSpace("-- Pile 2 (", String.valueOf(pile2.size()), " cards) --");
 
@@ -2577,6 +2842,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
         endTempShowCards();
         return result;
+            }
     }
 
     @Override
@@ -2648,6 +2914,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public CardCollectionView chooseCardsForCost(CardCollectionView optionList, SpellAbility sa, CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
+        try (var decisionScope = decisionScope(sa, "cards")) {
         InputSelectCardsFromList inp = new InputSelectCardsFromList(this, amount, amount, optionList, sa);
         inp.setMessage(prompt);
         inp.setCancelAllowed(isOptional);
@@ -2658,6 +2925,7 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
             return null;
 
         return new CardCollection(inp.getSelected());
+            }
     }
 
     @Override
@@ -3794,11 +4062,13 @@ public class PlayerControllerHuman extends PlayerController implements IGameCont
 
     @Override
     public CardCollection chooseCardsForEffectMultiple(Map<String, CardCollection> validMap, SpellAbility sa, String title, boolean isOptional) {
+        try (var decisionScope = decisionScope(sa, "group")) {
         CardCollection result = new CardCollection();
         for (Map.Entry<String, CardCollection> e : validMap.entrySet()) {
             result.addAll(chooseCardsForEffect(e.getValue(), sa, title + " (" + e.getKey() + ")", 0, 1, isOptional, null));
         }
         return result;
+            }
     }
 
     public Card getCard(final CardView cardView) {

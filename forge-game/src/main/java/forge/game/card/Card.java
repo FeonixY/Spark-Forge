@@ -3819,8 +3819,15 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
             result.addAll(v);
         }
         result.addAll(mayLookFaceDownExile);
+        getView().setLibraryPositionViewers(result);
         result.addAll(mayLookTemp);
+        var newlyVisible = result.stream().filter(p -> !getView().mayPlayerLook(p.getView())).toList();
         getView().setPlayerMayLook(result);
+        if (getOwner() != null && isInZone(ZoneType.Hand)) {
+            for (Player observer : newlyVisible) if (!observer.equals(getOwner()))
+                game.fireEvent(new forge.game.event.GameEventCardsRevealed(observer.getView(),
+                        getOwner().getView(), ZoneType.Hand, java.util.List.of(getView())));
+        }
     }
 
     public final CardPlayOption mayPlay(final StaticAbility sta) {
@@ -6507,6 +6514,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
     }
     public final boolean setSolved(final boolean solved) {
         this.solved = solved;
+        view.updatePresentationState(this);
         return true;
     }
 
@@ -7976,6 +7984,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
     }
     public void setUnlockedRooms(Set<CardStateName> set) {
         this.unlockedRooms = set;
+        view.updatePresentationState(this);
     }
 
     public List<String> getUnlockedRoomNames() {
@@ -8044,6 +8053,7 @@ public class Card extends GameEntity implements Comparable<Card>, IHasSVars, ITr
     }
 
     public void updateRooms() {
+        view.updatePresentationState(this);
         if (!isRoom()) {
             return;
         }

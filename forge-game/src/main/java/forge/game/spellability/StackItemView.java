@@ -36,6 +36,8 @@ public class StackItemView extends TrackableObject implements IHasCardView {
         updateActivatingPlayer(si);
         updateTargetCards(si);
         updateTargetPlayers(si);
+        set(TrackableProperty.StackAbilityId,si.getSpellAbility().getId());
+        updateTargetSpells(si);
         updateAbility(si);
         updateOptionalTrigger(si);
         updateSubInstance(si);
@@ -154,6 +156,13 @@ public class StackItemView extends TrackableObject implements IHasCardView {
 
     public boolean isAbility() {
         return get(TrackableProperty.Ability);
+    }
+    public int getAbilityId() { return get(TrackableProperty.StackAbilityId); }
+    public java.util.Set<Integer> getTargetSpellAbilityIds() { return get(TrackableProperty.TargetSpellAbilityIds); }
+    void updateTargetSpells(SpellAbilityStackInstance si) {
+        java.util.Set<Integer> ids=new java.util.LinkedHashSet<>();
+        for(SpellAbility target:si.getTargetChoices().getTargetSpells())ids.add(target.getId());
+        set(TrackableProperty.TargetSpellAbilityIds,ids);
     }
     void updateAbility(SpellAbilityStackInstance si) {
         set(TrackableProperty.Ability, si.isAbility());

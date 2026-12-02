@@ -497,6 +497,8 @@ public class PlayerControllerAi extends PlayerController {
 
     @Override
     public void reveal(CardCollectionView cards, ZoneType zone, Player owner, String messagePrefix, boolean addSuffix) {
+        player.getGame().fireEvent(new forge.game.event.GameEventCardsRevealed(
+                player.getView(), owner.getView(), zone, new java.util.ArrayList<>(CardView.getCollection(cards))));
         for (Card c : cards) {
             AiCardMemory.rememberCard(player, c, AiCardMemory.MemorySet.REVEALED_CARDS);
         }
@@ -504,6 +506,7 @@ public class PlayerControllerAi extends PlayerController {
 
     @Override
     public void reveal(List<CardView> cards, ZoneType zone, PlayerView owner, String messagePrefix, boolean addSuffix) {
+        player.getGame().fireEvent(new forge.game.event.GameEventCardsRevealed(player.getView(), owner, zone, cards));
         for (CardView cv : cards) {
             AiCardMemory.rememberCard(player, player.getGame().findByView(cv), AiCardMemory.MemorySet.REVEALED_CARDS);
         }

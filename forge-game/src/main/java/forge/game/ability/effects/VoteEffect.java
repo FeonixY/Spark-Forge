@@ -15,6 +15,7 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
 import forge.game.Game;
+import forge.game.PlayerResult;
 import forge.game.ability.AbilityKey;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.SpellAbilityEffect;
@@ -56,9 +57,10 @@ public class VoteEffect extends SpellAbilityEffect {
         final Game game = host.getGame();
         final Player activator = sa.getActivatingPlayer();
 
-        final boolean secret = sa.hasParam("Secretly");
+        final boolean secret = sa.hasParam("Secretly") || sa.hasParam("Secret");
         final boolean other = sa.hasParam("VotePlayer") && sa.getParam("VotePlayer").equals("Other");
         final StringBuilder record = new StringBuilder();
+        final List<PlayerResult> revealedVotes = Lists.newArrayList();
 
         if (sa.hasParam("Choices")) {
             voteType.addAll(sa.getAdditionalAbilityList("Choices"));
@@ -106,8 +108,11 @@ public class VoteEffect extends SpellAbilityEffect {
                 if (result != null) {
                     votes.put(result, p);
                     if (!secret) {
-                        game.getAction().notifyOfValue(sa, p, result + "\r\n" +
-                                Localizer.getInstance().getMessage("lblCurrentVote") + ":" + votes, p);
+                        game.getAction().notifyOfResult(sa, p, result + "\r\n" +
+                                Localizer.getInstance().getMessage("lblCurrentVote") + ":" + votes, p,
+                                p, "vote", PlayerResult.optionText(result));
+                    } else {
+                        revealedVotes.add(new PlayerResult(p, "vote", PlayerResult.optionText(result)));
                     }
                     if (record.length() > 0) {
                         record.append("\r\n");
@@ -119,7 +124,7 @@ public class VoteEffect extends SpellAbilityEffect {
 
         final String voteResult = record.toString();
         if (secret) {
-            game.getAction().notifyOfValue(sa, host, voteResult, null);
+            game.getAction().notifyOfResults(sa, host, voteResult, null, revealedVotes);
         }
         game.fireEvent(new GameEventRandomLog(voteResult));
 

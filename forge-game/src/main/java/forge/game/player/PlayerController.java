@@ -29,6 +29,7 @@ import forge.game.zone.PlayerZone;
 import forge.game.zone.ZoneType;
 import forge.item.PaperCard;
 import forge.util.ITriggerEvent;
+import forge.util.Localizer;
 import forge.util.collect.FCollectionView;
 import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
@@ -189,6 +190,9 @@ public abstract class PlayerController {
     /** Shows message to player to reveal chosen cardName, creatureType, number etc. AI must analyze API to understand what that is */
     public abstract void notifyOfValue(SpellAbility saSource, GameObject realtedTarget, String value);
 
+    /** Return true when this client consumes structured results instead of a dialog. */
+    public boolean notifyOfPlayerResults(List<PlayerResult> results) { return false; }
+
     public abstract ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection topN);
     public abstract ImmutablePair<CardCollection, CardCollection> arrangeForSurveil(CardCollection topN);
 
@@ -300,6 +304,11 @@ public abstract class PlayerController {
 
     public abstract byte chooseColor(String message, SpellAbility sa, ColorSet colors);
     public abstract byte chooseColorAllowColorless(String message, Card c, ColorSet colors);
+
+    /** Preserve the producing ability for controllers that expose contextual decisions. */
+    public byte chooseColorAllowColorless(String message, Card c, ColorSet colors, SpellAbility sa) {
+        return chooseColorAllowColorless(message, c, colors);
+    }
     public abstract ColorSet chooseColors(String message, SpellAbility sa, int min, int max, ColorSet options);
 
     public abstract ICardFace chooseSingleCardFace(SpellAbility sa, String message, Predicate<ICardFace> cpp, String name);
@@ -307,6 +316,20 @@ public abstract class PlayerController {
     public abstract CardState chooseSingleCardState(SpellAbility sa, List<CardState> states, String message, Map<String, Object> params);
 
     public abstract boolean chooseCardsPile(SpellAbility sa, CardCollectionView pile1, CardCollectionView pile2, String faceUp);
+
+    /** Separate the entire pool; legacy controllers retain their successive pile choices. */
+    public List<CardCollectionView> divideCardsIntoPiles(CardCollectionView source, SpellAbility sa, int count) {
+        CardCollection remaining = new CardCollection(source);
+        List<CardCollectionView> result = new java.util.ArrayList<>();
+        for (int i = 1; i < count; i++) {
+            CardCollectionView pile = chooseCardsForEffect(remaining, sa,
+                    Localizer.getInstance().getMessage("lblChooseCardsInTargetPile", i), 0, remaining.size(), false, null);
+            result.add(pile);
+            remaining.removeAll(pile);
+        }
+        result.add(remaining);
+        return result;
+    }
 
     public abstract CounterType chooseCounterType(List<CounterType> options, SpellAbility sa, String prompt, Map<String, Object> params);
 

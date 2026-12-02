@@ -477,6 +477,7 @@ public abstract class InputPayMana extends InputSyncronizedBase {
 
     public String getRemainingManaCost() { return manaCost == null ? "" : manaCost.toString(); }
     public CardView getPaymentCard() { return saPaidFor.getHostCard().getView(); }
+    public SpellAbility getPaymentAbility() { return saPaidFor; }
 
     /** Automatically advance ordinary tap/mana payments, including mana creatures.
      *  Life, sacrifices, X and additional costs retain an explicit payment choice. */

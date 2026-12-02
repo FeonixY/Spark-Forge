@@ -223,7 +223,7 @@ public class FlipCoinEffect extends SpellAbilityEffect {
         }
 
         flipper.getGame().fireEvent(new GameEventFlipCoin());
-        flipper.getGame().getAction().notifyOfValue(sa, flipper, outcome, null);
+        flipper.getGame().getAction().notifyOfResult(sa, flipper, outcome, null, flipper, "coin", result ? "Heads" : "Tails");
 
         flipper.flip();
 

@@ -3,9 +3,13 @@ package forge.web;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -58,8 +62,7 @@ import forge.util.ITriggerEvent;
  * round-trip (successive picks / amount CSV) with a safe default on timeout. The
  * London mulligan tuck reuses the {@code select} protocol via
  * {@link #addMulliganTuckActions} (the Input framework issues no setSelectables there).
- * Only {@link #sideboard} remains a non-blocking default stub (keeps the deck between
- * games), tagged {@code [WEB-TODO]}.
+ * Sideboarding and semantic special decisions also make a real browser round trip.
  */
 public class WebGuiGame extends AbstractGuiGame {
 
@@ -70,6 +73,10 @@ public class WebGuiGame extends AbstractGuiGame {
     private volatile Sink sink;
     private volatile PlayerView humanView;
     private volatile WebPresentation presentation;
+    private final AtomicLong playerResultSequence = new AtomicLong();
+    private final AtomicLong revealSequence = new AtomicLong();
+    private volatile WebHandKnowledge handKnowledge;
+    private volatile WebLibraryKnowledge libraryKnowledge;
     private forge.game.Game presentationGame;
 
     // Latest interaction state, folded into the "prompt"/"actions" of each push.
@@ -128,6 +135,74 @@ public class WebGuiGame extends AbstractGuiGame {
         }
     }
 
+    private record ChoiceContext(String operation, String api, CardView source, Map<String,String> details) {}
+    private volatile ChoiceContext choiceContext;
+    @Override public DecisionScope beginDecision(String operation, String api, CardView source, Map<String,String> details) {
+        ChoiceContext previous = choiceContext;
+        choiceContext = new ChoiceContext(operation, api, source, Map.copyOf(details));
+        return () -> choiceContext = previous;
+    }
+    Map<String, Object> decisionContext() {
+        ChoiceContext c = choiceContext;
+        if (c == null) return Map.of();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("operation", c.operation()); result.put("api", c.api());
+        String browser = c.operation();
+        if("target".equals(c.operation())) {
+            browser="cards";result.put("targeting",true);
+            result.put("sourceAbilityId",Integer.parseInt(c.details().get("SourceAbilityId")));
+        }
+        switch (c.api()) {
+            case "TwoPiles", "MultiplePiles": browser = "pile".equals(c.operation()) ? "pile" : "split"; break;
+            case "Mutate": browser = "mutate"; break;
+            default: break;
+        }
+        if ("Library".equals(c.details().get("Destination")) && (c.details().containsKey("LibraryPosition") || c.details().containsKey("LibraryPositionAlternative"))
+                && ("optional".equals(c.operation()) || "binary".equals(c.operation()))) browser = "position";
+        result.put("browser", browser);
+        if (!c.details().isEmpty()) {
+            Map<String, Object> details = new LinkedHashMap<>(c.details());
+            if ("manaProduction".equals(browser)) {
+                details.put("manaProduction", true);
+                for (String key : List.of("manaAmount", "step", "steps", "sourceAbilityId"))
+                    if (c.details().containsKey(key)) details.put(key, Integer.parseInt(c.details().get(key)));
+                if (c.details().containsKey("chosen")) details.put("chosen", Json.parse(c.details().get("chosen")));
+                if (c.details().containsKey("different")) details.put("different", Boolean.parseBoolean(c.details().get("different")));
+            }
+            result.put("details", details);
+        }
+        if (c.source() != null && c.source().canBeShownTo(humanView)) {
+            Map<String,Object> source=new LinkedHashMap<>(GameViewSerializer.visibleCardRef(c.source(),humanView));
+            if("target".equals(c.operation()))source.put("stackKind",c.details().get("StackKind"));
+            result.put("sourceCard",source);
+        }
+        return result;
+    }
+
+    /** Visible contents are separate from legal choices. Search permissions are
+     * granted by the engine's DelayedReveal, never inferred from a browser request. */
+    Map<String,Object> cardSelectionContext(List<CardView> choices, DelayedReveal reveal) {
+        record Scope(ZoneType zone, PlayerView owner) {}
+        Set<Scope> scopes = new LinkedHashSet<>();
+        for (CardView card : choices) scopes.add(new Scope(card.getZone(),card.getOwner()));
+        if (reveal != null) for (ZoneType zone : reveal.getZone()) scopes.add(new Scope(zone,reveal.getOwner()));
+        List<PlayerView> players = new ArrayList<>(); if (getGameView()!=null) for (PlayerView player : getGameView().getPlayers()) players.add(player);
+        List<Map<String,Object>> groups = new ArrayList<>();
+        for (Scope scope : scopes) {
+            ZoneType zone=scope.zone();PlayerView owner=scope.owner();
+            if (owner == null || zone == null || !List.of(ZoneType.Hand,ZoneType.Library,ZoneType.Graveyard,ZoneType.Battlefield,ZoneType.Exile,ZoneType.Command,ZoneType.Sideboard).contains(zone)) continue;
+            Map<Integer,CardView> authorized = new LinkedHashMap<>();
+            for (CardView card : owner.getCards(zone)) if (card.canBeShownTo(humanView)) authorized.put(card.getId(),card);
+            for (CardView card : choices) if (card.getZone()==zone && owner.equals(card.getOwner()) && card.canBeShownTo(humanView)) authorized.put(card.getId(),card);
+            if (reveal != null) for (CardView card : reveal.getCards())
+                if (card.getZone()==zone && owner.equals(card.getOwner()) && card.canBeShownTo(humanView)) authorized.put(card.getId(),card);
+            List<Map<String,Object>> visible = new ArrayList<>();
+            for (CardView card : authorized.values()) visible.add(GameViewSerializer.visibleCardRef(card,humanView));
+            groups.add(Map.of("zone",zone.name(),"owner",GameViewSerializer.playerId(owner,players),"ownerName",owner.getName(),"cards",List.copyOf(visible)));
+        }
+        return groups.isEmpty() ? Map.of() : groups.size()==1 ? groups.get(0) : Map.of("groups",List.copyOf(groups));
+    }
+
     // ---- dialog-decision round-trip state ----
     /** Answer from the browser: chosen option indices and/or a raw value (number/text/CSV). */
     public record Answer(int[] picks, String value) {}
@@ -175,6 +250,10 @@ public class WebGuiGame extends AbstractGuiGame {
         GameView gv = getGameView();
         PlayerView you = humanView != null ? humanView : getCurrentPlayer();
         Map<String, Object> root = GameViewSerializer.toMap(gv, you, promptText, buildActions());
+        WebHandKnowledge knowledge = handKnowledge;
+        if (knowledge != null) knowledge.enrich(root, you);
+        WebLibraryKnowledge library = libraryKnowledge;
+        if (library != null) library.enrich(root, you);
         Decision d = pending;
         if (d != null) {
             root.put("decision", d.descriptor);
@@ -223,6 +302,7 @@ public class WebGuiGame extends AbstractGuiGame {
     public void previewCast(Map<String, Object> message) { interaction.previewCast(message); }
     @Override public boolean isFullControlEnabled() { return interaction.fullControl(); }
     @Override public boolean usesSimplifiedInteraction() { return true; }
+    @Override public boolean requiresCardSelectionConfirmation() { return true; }
 
     @Override public boolean shouldAutoPassPriority(PlayerView turnPlayer, forge.game.phase.PhaseType phase,
             boolean stackEmpty, boolean ownStack, boolean hasActions, boolean floatingMana) {
@@ -249,7 +329,10 @@ public class WebGuiGame extends AbstractGuiGame {
             // serialize; keep re-sending the sideboard frame so any stray push (or a
             // reconnect) still shows the sideboard screen rather than a blank board.
             String sb = sideboardFrame;
+            WebPresentation visuals=presentation;
+            long through=visuals==null?0:visuals.sequence();
             s.onState(sb != null ? sb : buildJson());
+            if(sb==null&&visuals!=null)visuals.acknowledge(through);
         } catch (Exception e) {
             System.err.println("[WebGuiGame] push failed: " + e);
         }
@@ -579,6 +662,7 @@ public class WebGuiGame extends AbstractGuiGame {
     public void answerDecision(long reqId, int[] picks, String value) {
         Decision d = pending;
         if (d != null && d.reqId == reqId) {
+            WebDecisionValidator.validate(d.descriptor, picks, value);
             d.future.complete(new Answer(picks, value));
         }
     }
@@ -598,6 +682,37 @@ public class WebGuiGame extends AbstractGuiGame {
 
     // ---- descriptor builders ----
 
+    @Override
+    public List<List<CardView>> divideCardsIntoPiles(List<CardView> cards, int count) {
+        if (count < 1) throw new IllegalArgumentException("至少需要一堆");
+        List<List<CardView>> result = new ArrayList<>();
+        for (int i = 0; i < count; i++) result.add(new ArrayList<>());
+        if (cards.isEmpty()) return result;
+        Map<String,Object> d = baseDesc("split", "分堆", "将下方的所有牌拖入上方的牌堆。", 0, cards.size(), false, false);
+        d.put("browser", "split"); d.put("pileCount", count); d.put("options", optsFrom(cards, null));
+        Answer answer = awaitDecision(d);
+        if (answer == null) { result.get(0).addAll(cards); return result; }
+        String[] destinations = answer.value().split(",");
+        for (int i = 0; i < cards.size(); i++) result.get(Integer.parseInt(destinations[i].trim())).add(cards.get(i));
+        return result;
+    }
+
+    @Override
+    public LibraryArrangement arrangeLibraryCards(List<CardView> cards, boolean surveil) {
+        if (cards.isEmpty()) return new LibraryArrangement(List.of(), List.of());
+        Map<String, Object> d = baseDesc("partition", surveil ? "刺探" : "占卜",
+                "选择每张牌的去向，并安排留在牌库顶的牌的抽取顺序。", 0, cards.size(), false, false);
+        d.put("destination", surveil ? "graveyard" : "bottom");
+        d.put("options", optsFrom(cards, null));
+        Answer answer = awaitDecision(d);
+        if (answer == null) return new LibraryArrangement(new ArrayList<>(cards), List.of());
+        List<CardView> top = new ArrayList<>(), other = new ArrayList<>();
+        for (int idx : answer.picks()) top.add(cards.get(idx));
+        if (answer.value() != null && !answer.value().isBlank())
+            for (String token : answer.value().split(",")) other.add(cards.get(Integer.parseInt(token)));
+        return new LibraryArrangement(top, other);
+    }
+
     private Map<String, Object> baseDesc(String type, String title, String prompt,
                                          int min, int max, boolean optional, boolean numeric) {
         Map<String, Object> d = new LinkedHashMap<>();
@@ -608,6 +723,7 @@ public class WebGuiGame extends AbstractGuiGame {
         d.put("max", max);
         d.put("optional", optional);
         d.put("numeric", numeric);
+        d.putAll(decisionContext());
         return d;
     }
 
@@ -630,12 +746,51 @@ public class WebGuiGame extends AbstractGuiGame {
             m.put("idx", i);
             m.put("label", label != null ? label.apply(it) : labelFor(it));
             if (it instanceof CardView cv) {
-                var s = cv.getCurrentState();
-                String en = s != null ? s.getName() : cv.getName();
-                GameViewSerializer.CardImage ci = GameViewSerializer.resolveImage(en, cv.getId());
-                m.put("cardId", ci.id);   // Scryfall id (or Forge id) — cosmetic; picks are by idx
-                m.put("img", ci.img);
-                m.put("imgen", ci.imgen);
+                Map<String,Object> ref=GameViewSerializer.visibleCardRef(cv,humanView);
+                boolean visible=cv.canBeShownTo(humanView)&&cv.canFaceDownBeShownTo(humanView);
+                if(visible) {
+                    m.put("cardId",ref.get("id"));m.put("img",ref.get("img"));m.put("imgen",ref.get("imgen"));
+                } else m.put("label","未知牌");
+                m.put("card",ref);
+                if (cv.getOwner() != null) m.put("zoneOwner", cv.getOwner().getName());
+            }
+            if (it instanceof SpellAbilityView sa && !sa.isSpell()) {
+                var source = sa.getHostCard();
+                Map<String,Object> ability = source == null ? new LinkedHashMap<>() : GameViewSerializer.visibleCardRef(source,humanView);
+                boolean visible = source != null && source.canBeShownTo(humanView) && source.canFaceDownBeShownTo(humanView);
+                ability.put("stackKind", sa.isTrigger() ? "triggered" : "activated");
+                ability.put("abilityId", String.valueOf(sa.getId()));
+                if (visible) ability.put("note", sa.getDescription());
+                else m.put("label", "未知来源的异能");
+                m.put("ability", ability);
+                if ("dungeonRoom".equals(decisionContext().get("browser")) && visible) {
+                    m.put("roomName", choiceContext.details().get("RoomName." + sa.getId()));
+                }
+            }
+            if(it instanceof forge.game.spellability.StackItemView item) {
+                Map<String,Object> ref=new LinkedHashMap<>(GameViewSerializer.visibleCardRef(item.getSourceCard(),humanView));
+                ref.put("stackId",String.valueOf(item.getId()));ref.put("presentationAbility",item.getAbilityId());
+                ref.put("stackKind",item.isAbility()?(item.isTrigger()?"triggered":"activated"):"spell");
+                ref.put("note",item.getText());m.put("card",ref);m.put("cardId",ref.get("id"));
+                m.put("target",Map.of("kind","stack","stackId",String.valueOf(item.getId()),"abilityId",item.getAbilityId()));
+                if(item.isAbility())m.put("ability",ref);
+            }
+            if (it instanceof forge.card.MagicColor.Color color) {
+                m.put("symbol", color.getShortName()); m.put("label", color.getTranslatedName());
+            } else if (it instanceof forge.game.mana.Mana mana) {
+                m.put("symbol", forge.card.MagicColor.toShortString(mana.getColor()));
+            } else if (it instanceof forge.game.card.CardFaceView face) {
+                m.put("faceName", face.getName()); m.put("label", face.getTranslatedName());
+                if ("dungeon".equals(decisionContext().get("browser"))) {
+                    var art = GameViewSerializer.resolveImage(face.getName(), 0);
+                    m.put("cardId",art.id);m.put("img",art.img);m.put("imgen",art.imgen);
+                }
+            } else if (it instanceof PlayerView player) {
+                m.put("entityId", player.getId());
+                List<PlayerView> players = new ArrayList<>();
+                if (getGameView() != null) for (PlayerView view : getGameView().getPlayers()) players.add(view);
+                m.put("playerId", GameViewSerializer.playerId(player, players));
+                m.put("life", player.getLife());
             }
             o.add(m);
         }
@@ -693,10 +848,17 @@ public class WebGuiGame extends AbstractGuiGame {
     public void setGameView(GameView gameView) {
         super.setGameView(gameView);
         if (gameView == null) {
+            handKnowledge = null;
+            libraryKnowledge = null;
             presentation = null;
             presentationGame = null;
         } else if (gameView.getGame() != null && gameView.getGame() != presentationGame) {
             presentationGame = gameView.getGame();
+            handKnowledge = new WebHandKnowledge(gameView, this::pushState);
+            presentationGame.subscribeToEvents(handKnowledge);
+            libraryKnowledge = new WebLibraryKnowledge(gameView, this::pushState);
+            handKnowledge.setLibraryKnowledge(libraryKnowledge);
+            presentationGame.subscribeToEvents(libraryKnowledge);
             presentation = new WebPresentation(gameView, () -> humanView, this::pushState);
             presentationGame.subscribeToEvents(presentation);
         }
@@ -796,10 +958,20 @@ public class WebGuiGame extends AbstractGuiGame {
     @Override public void setCard(CardView card) {}
     @Override public void setPlayerAvatar(LobbyPlayer player, IHasIcon ihi) {}
     @Override public void message(String message, String title) {
-        System.out.println("[msg] " + title + ": " + message);
+        sendInteractionEvent(Map.of("status", "information", "title", title == null ? "对局信息" : title, "message", message == null ? "" : message));
+    }
+    @Override public boolean showPlayerResult(PlayerView actor, String kind, String value) {
+        // Pile selection already has its own visual interface; no additional web notice.
+        if ("pileSelection".equals(kind)) return true;
+        List<PlayerView> players = new ArrayList<>();
+        if (getGameView() != null) for (PlayerView player : getGameView().getPlayers()) players.add(player);
+        sendInteractionEvent(Map.of("status", "playerResult", "player", GameViewSerializer.playerId(actor, players),
+                "kind", kind, "value", value, "resultId", playerResultSequence.incrementAndGet(),
+                "streamId", presentation == null ? "" : presentation.streamId()));
+        return true;
     }
     @Override public void showErrorDialog(String message, String title) {
-        System.err.println("[err] " + title + ": " + message);
+        sendInteractionEvent(Map.of("status", "information", "title", title == null ? "操作提示" : title, "message", message == null ? "" : message));
     }
     // ---- priority "stops" (auto-pass) config, sent by the browser ----
     // Explicit stops override automatic priority. Main phases and available responses
@@ -847,17 +1019,71 @@ public class WebGuiGame extends AbstractGuiGame {
         System.err.println("[WEB-TODO] default-stubbed decision: " + what);
     }
 
+    @Override public List<SpellAbilityView> chooseRepeatedModes(String title, List<SpellAbilityView> choices,
+            int min, int max, List<Integer> costs, int budget) {
+        return chooseModes(title, choices, min, max, true, costs, budget);
+    }
+    @Override public List<SpellAbilityView> chooseModes(String title, List<SpellAbilityView> choices,
+            int min, int max, boolean allowRepeat, List<Integer> costs, int budget) {
+        if (choices.isEmpty() || max == 0) return List.of();
+        Map<String,Object> d = baseDesc("choose", title, title, min, max, min == 0, false);
+        d.put("browser", allowRepeat ? "repeat" : "mode"); d.put("allowRepeat", allowRepeat);
+        d.put("options", optsFrom(choices, null)); d.put("modeCosts", costs); d.put("modeBudget", budget);
+        Answer answer = awaitDecision(d);
+        List<SpellAbilityView> result = new ArrayList<>();
+        if (answer != null) {
+            for (int idx : answer.picks()) result.add(choices.get(idx));
+        } else {
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < choices.size(); i++) order.add(i);
+            order.sort(Comparator.comparingInt(costs::get));
+            long spent = 0;
+            for (int i = 0; i < min && i < max && (allowRepeat || i < order.size()); i++) {
+                int idx = order.get(allowRepeat ? 0 : i);
+                spent += costs.get(idx); if (spent > budget) break;
+                result.add(choices.get(idx));
+            }
+        }
+        return result;
+    }
+
     @Override
     public <T> List<T> getChoices(String message, int min, int max, List<T> choices,
                                   List<T> selected, FSerializableFunction<T, String> display) {
         List<T> res = new ArrayList<>();
-        if (choices == null || choices.isEmpty() || max < 0) return res; // reveal-only or nothing to pick
+        if (choices == null || choices.isEmpty()) return res;
+        if (max < 0) {
+            if (choices.stream().allMatch(c -> c instanceof CardView card && card.getZone() == ZoneType.Hand)) {
+                pushState();
+                return res;
+            }
+            // Serialize while temporary reveal permission is still granted. CardView
+            // objects may move or become hidden before the queued event is delivered.
+            sendInteractionEvent(Map.of("status", "revealCards", "options", optsFrom(choices, null),
+                    "revealId", revealSequence.incrementAndGet(),
+                    "streamId", presentation == null ? "" : presentation.streamId()));
+            return res;
+        }
         Map<String, Object> d = baseDesc("choose", message, message, Math.max(min, 0), max, min <= 0, false);
         final FSerializableFunction<T, String> disp = display;
         d.put("options", optsFrom(choices, disp != null ? (Object o) -> {
             try { @SuppressWarnings("unchecked") T t = (T) o; return disp.apply(t); }
             catch (Exception e) { return labelFor(o); }
         } : null));
+        if ("dungeonRoom".equals(d.get("browser")) && choices.get(0) instanceof SpellAbilityView room) {
+            CardView dungeon = room.getHostCard();
+            if (dungeon != null && dungeon.canBeShownTo(humanView) && dungeon.canFaceDownBeShownTo(humanView)) {
+                Map<String, Object> metadata = new LinkedHashMap<>();
+                Map<String, Object> card = GameViewSerializer.visibleCardRef(dungeon, humanView);
+                for (String key : List.of("name", "zh", "img", "imgen", "id")) metadata.put(key, card.get(key));
+                metadata.put("currentRoom", dungeon.getCurrentRoom());
+                d.put("dungeon", metadata);
+            }
+        }
+        if (choices.stream().allMatch(c -> c instanceof CardView)) {
+            var context=cardSelectionContext(choices.stream().map(c -> (CardView)c).toList(),null);
+            if (!context.isEmpty()) d.put("selection",context);
+        }
         Answer a = awaitDecision(d);
         if (a != null && a.picks() != null) {
             for (int idx : a.picks()) if (idx >= 0 && idx < choices.size()) res.add(choices.get(idx));
@@ -876,6 +1102,7 @@ public class WebGuiGame extends AbstractGuiGame {
         List<String> opts = (options == null || options.isEmpty()) ? Arrays.asList("是", "否") : options;
         Map<String, Object> d = baseDesc("confirm", question, question, 1, 1, false, false);
         d.put("options", optsFromStrings(opts));
+        if (c != null && c.canBeShownTo(humanView)) d.put("sourceCard", GameViewSerializer.visibleCardRef(c,humanView));
         Answer a = awaitDecision(d);
         if (a == null || a.picks() == null || a.picks().length == 0) return defaultIsYes;
         return a.picks()[0] == 0; // first option = affirmative
@@ -903,6 +1130,41 @@ public class WebGuiGame extends AbstractGuiGame {
         return (p >= 0 && p < options.size()) ? p : defaultOption;
     }
 
+    @Override public Integer getInteger(String message, int min, int max, boolean sortDesc) {
+        if (min >= max) return min;
+        Map<String, Object> d = baseDesc("input", "chapter".equals(decisionContext().get("operation")) ? "选择起始章节" : "选择数量", message, 0, 0, false, true);
+        d.put("valueMin", min); d.put("valueMax", max); d.put("value", String.valueOf(min));
+        boolean xValue = "xValue".equals(d.get("operation"));
+        if (xValue) {
+            d.put("browser", "xValue");
+            d.put("title", "选择 X 的值");
+            d.put("canCancel", Boolean.parseBoolean(String.valueOf(((Map<?,?>)d.getOrDefault("details", Map.of())).get("CanCancel"))));
+        }
+        Answer answer = awaitDecision(d);
+        if (answer == null) return min;
+        if (xValue && "cancel".equals(answer.value())) return null;
+        return Integer.valueOf(answer.value());
+    }
+    @Override public Integer getInteger(String message, int min, int max, int cutoff) {
+        return getInteger(message, min, max, false);
+    }
+    @Override public Integer chooseStartingHandGroup(List<List<CardView>> hands) {
+        Map<String,Object> d = baseDesc("piles", "选择起手", "保留一整组起手牌；其余牌由引擎洗回牌库。", 1, 1, false, false);
+        List<String> labels = new ArrayList<>(); List<Map<String,Object>> groups = new ArrayList<>();
+        for (int i=0;i<hands.size();i++) { labels.add("起手 " + (i+1)); groups.add(Map.of("count",hands.get(i).size(),"cards",optsFrom(hands.get(i),null))); }
+        d.put("options",optsFromStrings(labels)); d.put("piles",groups);
+        Answer answer=awaitDecision(d); return answer==null?0:answer.picks()[0];
+    }
+
+    @Override public Boolean chooseCardPile(List<CardView> first, int firstSize, List<CardView> second, int secondSize) {
+        Map<String, Object> d = baseDesc("piles", "选择一堆牌", "选择整堆；牌背表示未公开的牌。", 1, 1, false, false);
+        d.put("options", optsFromStrings(List.of("第一堆", "第二堆")));
+        d.put("piles", List.of(Map.of("count", firstSize, "cards", optsFrom(first, null)),
+                Map.of("count", secondSize, "cards", optsFrom(second, null))));
+        Answer answer = awaitDecision(d);
+        return answer == null || answer.picks()[0] == 0;
+    }
+
     @Override
     public String showInputDialog(String message, String title, FSkinProp icon,
                                   String initialInput, List<String> inputOptions, boolean isNumeric) {
@@ -926,9 +1188,13 @@ public class WebGuiGame extends AbstractGuiGame {
     @Override
     public GameEntityView chooseSingleEntityForEffect(String title, List<? extends GameEntityView> optionList,
                                                        DelayedReveal delayedReveal, boolean isOptional) {
-        if (optionList == null || optionList.isEmpty()) return null;
-        Map<String, Object> d = baseDesc("chooseEntity", title, title, isOptional ? 0 : 1, 1, isOptional, false);
+        if (optionList == null) return null;
+        var context=optionList.stream().allMatch(c -> c instanceof CardView)
+                ? cardSelectionContext(optionList.stream().map(c -> (CardView)c).toList(),delayedReveal) : Map.<String,Object>of();
+        if (optionList.isEmpty() && context.isEmpty()) return null;
+        Map<String, Object> d = baseDesc("chooseEntity", title, title, isOptional || optionList.isEmpty() ? 0 : 1, optionList.isEmpty() ? 0 : 1, isOptional, false);
         d.put("options", optsFrom(new ArrayList<GameEntityView>(optionList), null));
+        if (!context.isEmpty()) d.put("selection",context);
         Answer a = awaitDecision(d);
         if (a != null && a.picks() != null && a.picks().length > 0) {
             int idx = a.picks()[0];
@@ -945,6 +1211,10 @@ public class WebGuiGame extends AbstractGuiGame {
         if (optionList == null || optionList.isEmpty()) return res;
         Map<String, Object> d = baseDesc("chooseEntities", title, title, Math.max(min, 0), max, min <= 0, false);
         d.put("options", optsFrom(new ArrayList<GameEntityView>(optionList), null));
+        if (optionList.stream().allMatch(c -> c instanceof CardView)) {
+            var context=cardSelectionContext(optionList.stream().map(c -> (CardView)c).toList(),delayedReveal);
+            if (!context.isEmpty()) d.put("selection",context);
+        }
         Answer a = awaitDecision(d);
         if (a != null && a.picks() != null) {
             for (int idx : a.picks()) if (idx >= 0 && idx < optionList.size()) res.add(optionList.get(idx));
@@ -961,33 +1231,30 @@ public class WebGuiGame extends AbstractGuiGame {
                                                      boolean overrideOrder, boolean maySkip) {
         Map<CardView, Integer> res = new LinkedHashMap<>();
         if (blockers == null || blockers.isEmpty()) return res;
-        if (blockers.size() == 1) { res.put(blockers.get(0), damage); return res; }
-
-        // amount-per-blocker decision: distribute `damage` across the blockers.
-        String atk = attacker != null && attacker.getCurrentState() != null
-                ? attacker.getCurrentState().getName() : "攻击者";
-        Map<String, Object> d = baseDesc("amount", "分配战斗伤害",
-                atk + " 造成 " + damage + " 点伤害，分配给阻挡者", blockers.size(), blockers.size(), false, true);
-        d.put("amount", damage);
-        d.put("options", optsFrom(new ArrayList<CardView>(blockers), null));
-        Answer a = awaitDecision(d);
-        if (a != null && a.value() != null) {
-            String[] parts = a.value().split(",");
-            if (parts.length == blockers.size()) {
-                int[] vals = new int[blockers.size()];
-                int sum = 0;
-                boolean ok = true;
-                for (int i = 0; i < parts.length && ok; i++) {
-                    try { vals[i] = Integer.parseInt(parts[i].trim()); sum += vals[i]; }
-                    catch (NumberFormatException e) { ok = false; }
-                }
-                if (ok && sum == damage) {
-                    for (int i = 0; i < blockers.size(); i++) if (vals[i] > 0) res.put(blockers.get(i), vals[i]);
-                    return res;
-                }
-            }
+        boolean divide = attacker != null && attacker.getCurrentState().hasDivideDamage();
+        boolean trample = defender != null && attacker != null && (attacker.getCurrentState().hasTrample() || (divide && overrideOrder));
+        if (blockers.size() == 1 && !trample && !maySkip) { res.put(blockers.get(0), damage); return res; }
+        List<Map<String, Object>> choices = optsFrom(blockers, null);
+        List<Integer> lethal = new ArrayList<>();
+        for (CardView blocker : blockers) lethal.add(attacker != null && attacker.getCurrentState().hasDeathtouch()
+                ? Math.min(1, Math.max(0, blocker.getLethalDamage())) : Math.max(0, blocker.getLethalDamage()));
+        if (trample) {
+            Map<String,Object> choice = optsFrom(List.of(defender), null).get(0);
+            choice.put("idx", blockers.size()); choice.put("defender", true); choices.add(choice);
         }
-        res.put(blockers.get(0), damage); // default: all on the first blocker
+        Map<String, Object> d = baseDesc("amount", "分配战斗伤害", "分配伤害后确认；玩家伤害需要先为阻挡者分配致命伤害。", 0, 0, maySkip, true);
+        d.put("amount", damage); d.put("options", choices); d.put("lethal", lethal);
+        d.put("orderedDamage", !overrideOrder && !divide); d.put("requireLethalBeforeDefender", trample && !divide);
+        d.put("maySkip", maySkip);
+        if (attacker != null) d.put("sourceCard", GameViewSerializer.visibleCardRef(attacker,humanView));
+        Answer answer = awaitDecision(d);
+        if (answer == null) { res.put(blockers.get(0), damage); return res; }
+        if ("skip".equals(answer.value())) return null;
+        String[] parts = answer.value().split(",");
+        for (int i = 0; i < parts.length; i++) {
+            int amount = Integer.parseInt(parts[i].trim());
+            if (amount > 0) res.put(i < blockers.size() ? blockers.get(i) : null, amount);
+        }
         return res;
     }
 
@@ -997,12 +1264,16 @@ public class WebGuiGame extends AbstractGuiGame {
         Map<Object, Integer> res = new LinkedHashMap<>();
         if (target == null || target.isEmpty()) return res;
         List<Object> keys = new ArrayList<>(target.keySet());
-        if (keys.size() == 1) { res.put(keys.get(0), amount); return res; }
+
 
         Map<String, Object> d = baseDesc("amount", amountLabel == null ? "分配数量" : amountLabel,
                 "总计 " + amount, keys.size(), keys.size(), false, true);
         d.put("amount", amount);
         d.put("options", optsFrom(keys, null));
+        List<Integer> limits = new ArrayList<>();
+        for (Object key : keys) limits.add(target.get(key) == null ? amount : target.get(key));
+        d.put("limits", limits); d.put("atLeastOne", atLeastOne);
+        if (effectSource != null && effectSource.canBeShownTo(humanView)) d.put("sourceCard", GameViewSerializer.visibleCardRef(effectSource,humanView));
         Answer a = awaitDecision(d);
         if (a != null && a.value() != null) {
             // value = CSV of amounts aligned to option idx
@@ -1046,9 +1317,21 @@ public class WebGuiGame extends AbstractGuiGame {
                                     boolean sideboardingMode, boolean showRememberCheckbox) {
         List<T> ordered = new ArrayList<>();
         if (destChoices != null) ordered.addAll(destChoices);
-        if (sourceChoices == null || sourceChoices.isEmpty()) {
+        if (remainingObjectsMin == 0 && remainingObjectsMax == 0) {
+            List<T> all = new ArrayList<>();
+            if (sourceChoices != null) all.addAll(sourceChoices);
+            if (destChoices != null) all.addAll(destChoices);
+            if (all.size() <= 1) return new OrderResult<>(all, false);
+            Map<String, Object> d = baseDesc("reorder", title == null ? "调整顺序" : title,
+                    top == null ? "" : top, all.size(), all.size(), false, false);
+            d.put("options", optsFrom(all, null));
+            Answer answer = awaitDecision(d);
+            if (answer == null) return new OrderResult<>(all, false);
+            ordered.clear();
+            for (int idx : answer.picks()) ordered.add(all.get(idx));
             return new OrderResult<>(ordered, false);
         }
+        if (sourceChoices == null || sourceChoices.isEmpty()) return new OrderResult<>(ordered, false);
         List<T> pool = new ArrayList<>(sourceChoices);
         int remMin = Math.max(0, remainingObjectsMin);
         int remMax = remainingObjectsMax < 0 ? 0 : remainingObjectsMax;
@@ -1204,31 +1487,34 @@ public class WebGuiGame extends AbstractGuiGame {
         return m;
     }
 
+    @Override public Integer chooseLibraryPosition(CardView card, int primaryPosition, int alternativePosition) {
+        if (card == null || !card.canBeShownTo(humanView) || (primaryPosition < 0) == (alternativePosition < 0)) return null;
+        Map<String, Object> d = baseDesc("libraryPosition", "选择牌库位置", "", 1, 1, false, false);
+        d.put("browser", "position");
+        d.put("options", optsFrom(List.of(card), null));
+        d.put("positions", List.of(primaryPosition, alternativePosition));
+        Answer answer = awaitDecision(d);
+        return answer == null ? 0 : Integer.valueOf(answer.value());
+    }
+
     @Override
     public List<CardView> manipulateCardList(String title, Iterable<CardView> cards, Iterable<CardView> manipulable,
                                              boolean toTop, boolean toBottom, boolean toAnywhere) {
-        // Reorder the whole list via successive single picks (top -> bottom), reusing the
-        // "choose" panel. Default / timeout keeps the original order, so headless never blocks.
         List<CardView> pool = new ArrayList<>();
-        if (cards != null) for (CardView cv : cards) pool.add(cv);
+        if (cards != null) for (CardView card : cards) pool.add(card);
         if (pool.size() <= 1) return pool;
-
-        List<CardView> ordered = new ArrayList<>();
-        int guard = pool.size() + 2;
-        while (!pool.isEmpty() && guard-- > 0) {
-            if (pool.size() == 1) { ordered.add(pool.remove(0)); break; }
-            Map<String, Object> d = baseDesc("choose",
-                    title == null ? "调整顺序" : title, "从上到下依次选择", 1, 1, false, false);
-            d.put("options", optsFrom(pool, null));
-            Answer a = awaitDecision(d);
-            if (a != null && a.picks() != null && a.picks().length > 0
-                    && a.picks()[0] >= 0 && a.picks()[0] < pool.size()) {
-                ordered.add(pool.remove(a.picks()[0]));
-            } else {
-                ordered.add(pool.remove(0)); // default / timeout: keep original order
-            }
-        }
-        ordered.addAll(pool);
-        return ordered;
+        Set<CardView> movable = new HashSet<>();
+        if (manipulable != null) for (CardView card : manipulable) movable.add(card);
+        List<Integer> moving = new ArrayList<>();
+        for (int i = 0; i < pool.size(); i++) if (movable.contains(pool.get(i))) moving.add(i);
+        if (moving.isEmpty()) return pool;
+        Map<String, Object> d = baseDesc("arrange", title, "调整可移动牌的位置；固定牌的相对顺序保持不变。", pool.size(), pool.size(), false, false);
+        d.put("options", optsFrom(pool, null)); d.put("movable", moving);
+        d.put("toTop", toTop); d.put("toBottom", toBottom); d.put("toAnywhere", toAnywhere);
+        Answer answer = awaitDecision(d);
+        if (answer == null) return pool;
+        List<CardView> result = new ArrayList<>();
+        for (int idx : answer.picks()) result.add(pool.get(idx));
+        return result;
     }
 }

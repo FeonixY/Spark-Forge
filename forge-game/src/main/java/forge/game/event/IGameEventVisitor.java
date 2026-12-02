@@ -1,6 +1,11 @@
 package forge.game.event;
 
 public interface IGameEventVisitor<T> {
+    default T visit(GameEventLibraryArranged event) { return null; }
+    default T visit(GameEventLibraryPositionsKnown event) { return null; }
+    default T visit(GameEventLibraryReordering event) { return null; }
+    default T visit(GameEventLibraryOrderUnknown event) { return null; }
+    default T visit(GameEventCardsRevealed event) { return null; }
     T visit(GameEventAnteCardsSelected event);
     T visit(GameEventAttackersDeclared event);
     T visit(GameEventBlockersDeclared event);

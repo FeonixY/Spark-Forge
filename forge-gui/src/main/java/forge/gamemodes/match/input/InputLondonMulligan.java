@@ -131,6 +131,22 @@ public class InputLondonMulligan extends InputSyncronizedBase {
 
     public int getCardsToReturn() { return toReturn; }
 
+    /** Replace the pending tuck set atomically, preserving its library order. */
+    public boolean setSelectedCardsForReturn(final List<Card> cards) {
+        if (cardSelectLocked || cards == null || cards.size() != toReturn) return false;
+        final CardCollection validated = new CardCollection();
+        for (final Card card : cards) {
+            if (card == null || !player.getZone(ZoneType.Hand).contains(card) || validated.contains(card)) return false;
+            validated.add(card);
+        }
+        resetCardHighlights();
+        selected.clear();
+        selected.addAll(validated);
+        for (final Card card : selected) setCardHighlight(card, true);
+        showMessage();
+        return true;
+    }
+
     @Override
     public String getActivateAction(final Card card) {
         return null;

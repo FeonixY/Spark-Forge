@@ -46,6 +46,9 @@ public class InputConfirm extends InputSyncronizedBase {
     private boolean result;
     private SpellAbility sa;
     private CardView card;
+    public CardView getPromptCard() { return card; }
+    /** Original question, before optional detailed card/ability text is prepended. */
+    public String getQuestion() { return message; }
 
     // simple interface to hide ugliness deciding how to confirm
     public static ImmutableList<String> defaultOptions = ImmutableList.of(Localizer.getInstance().getMessage("lblYes"), Localizer.getInstance().getMessage("lblNo"));

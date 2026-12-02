@@ -36,6 +36,8 @@ final class WebInteraction {
     private String signature = "";
     private String scheduledKey;
     private long revision;
+    private Input browserInput;
+    private long browserSequence;
 
     record Snapshot(Input input, Map<String, Object> descriptor, long version) {}
 
@@ -112,6 +114,9 @@ final class WebInteraction {
         if (input instanceof InputConfirmMulligan) return "mulligan";
         if (input instanceof InputLondonMulligan) return "mulliganBottom";
         if (input instanceof InputChooseStartingPlayer) return "chooseStartingPlayer";
+        if (input instanceof InputSelectEntitiesFromList<?> choices
+                && choices.getValidChoices().stream().allMatch(entity -> entity instanceof Card)) return "chooseCards";
+        if (input instanceof InputConfirm) return "confirm";
         return "select";
     }
 
@@ -129,11 +134,45 @@ final class WebInteraction {
         d.put("confirmLabel", gui.okButtonLabel());
         d.put("cancelLabel", gui.cancelButtonLabel());
         d.put("prompt", gui.prompt());
+        if (ready && decision == null && ("chooseCards".equals(kind) || "confirm".equals(kind))) d.putAll(gui.decisionContext());
         if (input instanceof InputChooseStartingPlayer choice && decision == null) {
             d.put("startingPlayerChoice", Map.of("reason", choice.isFirstGame() ? "coinToss" : "previousLoss"));
         }
         List<String> legal = new ArrayList<>(), playable = new ArrayList<>(), selected = new ArrayList<>();
         PlayerControllerHuman p = controller();
+        if (input != browserInput) { browserInput = input; browserSequence++; }
+        if (ready && decision == null && "chooseCards".equals(kind) && input instanceof InputSelectEntitiesFromList<?> choices) {
+            List<Map<String, Object>> cards = new ArrayList<>();
+            List<CardView> choiceViews = new ArrayList<>();
+            for (var entity : choices.getValidChoices()) {
+                if (!(entity instanceof Card card) || !card.getView().canBeShownTo(gui.getHumanView())) continue;
+                Map<String, Object> ref = new LinkedHashMap<>(GameViewSerializer.visibleCardRef(card.getView(),gui.getHumanView()));
+                ref.put("zoneOwner", card.getOwner().getName()); cards.add(ref);
+                choiceViews.add(card.getView());
+                legal.add(String.valueOf(card.getId()));
+            }
+            for (var entity : choices.getSelected()) if (entity instanceof Card card)
+                selected.add(String.valueOf(card.getId()));
+            d.put("choiceId", session + ":" + browserSequence);
+            d.put("cardChoices", List.copyOf(cards));
+            d.put("min", choices.getMinChoices()); d.put("max", choices.getMaxChoices());
+            var context=gui.cardSelectionContext(choiceViews,null);
+            if (!context.isEmpty()) d.put("selection",context);
+        }
+        if (ready && decision == null && input instanceof InputConfirm confirm) {
+            // Keep the action question independent from the detailed prompt preference.
+            String question = confirm.getQuestion();
+            if (question != null) {
+                int end = question.indexOf('?');
+                int chineseEnd = question.indexOf('？');
+                if (chineseEnd >= 0 && (end < 0 || chineseEnd < end)) end = chineseEnd;
+                String concise = end >= 0 ? question.substring(0, end + 1) : question.lines().findFirst().orElse("");
+                d.put("actionQuestion", concise);
+            }
+            CardView card = confirm.getPromptCard();
+            if (card != null && card.canBeShownTo(gui.getHumanView()))
+                d.put("promptCard", GameViewSerializer.visibleCardRef(card,gui.getHumanView()));
+        }
         if (ready && decision == null && p != null && gv.getPlayers() != null) {
             Set<Integer> seen = new HashSet<>();
             // Inspect only cards already visible to this player. getActivateAction is the
@@ -152,10 +191,10 @@ final class WebInteraction {
                         if (!allowed) allowed = input.getActivateAction(card) != null
                                 || (input instanceof InputBlock && gui.isWeaklySelectable(cv));
                         if (allowed) {
-                            String id = String.valueOf(cv.getId()); legal.add(id);
+                            String id = String.valueOf(cv.getId()); if (!legal.contains(id)) legal.add(id);
                             if ("priority".equals(kind) && cv.getZone() != ZoneType.Battlefield) playable.add(id);
                         }
-                        if (gui.isHighlighted(cv)) selected.add(String.valueOf(cv.getId()));
+                        if (gui.isHighlighted(cv) && !selected.contains(String.valueOf(cv.getId()))) selected.add(String.valueOf(cv.getId()));
                     }
                 }
             }
@@ -176,7 +215,17 @@ final class WebInteraction {
         List<String> players = new ArrayList<>();
         if (ready && decision == null && input instanceof InputSelectTargets targets) {
             for (PlayerView pv : targets.getSelectablePlayerViews()) players.add(playerId(pv));
-            d.put("sourceCardId", String.valueOf(targets.getTargetingCard().getId()));
+            d.putAll(WebTargeting.describe(targets.getTargetingAbility(),gui.getHumanView(),gv));
+            d.put("choiceId",session + ":" + browserSequence);
+            d.put("min",targets.getMinimumTargets()); d.put("max",targets.getMaximumTargets());
+            List<CardView> candidates=targets.getCandidateCardViews().stream()
+                    .filter(card -> card.canBeShownTo(gui.getHumanView())).toList();
+            d.put("cardChoices",candidates.stream().map(card -> GameViewSerializer.visibleCardRef(card,gui.getHumanView())).toList());
+            var context=gui.cardSelectionContext(candidates,null);
+            if(!context.isEmpty())d.put("selection",context);
+        } else if (ready && decision == null && input instanceof InputSelectEntitiesFromList<?> choices) {
+            for (var entity : choices.getValidChoices()) if (entity instanceof forge.game.player.Player player)
+                players.add(playerId(player.getView()));
         } else if (ready && input instanceof InputAttack && gv != null) {
             for (PlayerView pv : gv.getPlayers().threadSafeIterable()) if (!pv.equals(gui.getHumanView())) players.add(playerId(pv));
         }
@@ -191,7 +240,7 @@ final class WebInteraction {
             d.put("paymentPreview", Map.of("sourceCardIds", List.copyOf(sources),
                     "cost", payment.getRemainingManaCost(), "canAutoPay", payment.canAutoPayMana(),
                     "safeToAutomate", payment.isAutomaticPaymentSafe()));
-            d.put("sourceCardId", String.valueOf(payment.getPaymentCard().getId()));
+            d.putAll(WebTargeting.describe(payment.getPaymentAbility(),gui.getHumanView(),gv));
         }
         if ("resolveAll".equals(passMode) && gv != null && (gv.getStack() == null || gv.getStack().isEmpty())) passMode = "none";
         if ("endTurn".equals(passMode) && gv != null && passTurn != gv.getTurn()) passMode = "none";
@@ -259,6 +308,10 @@ final class WebInteraction {
             d.put("legalCardIds", List.of()); d.put("playableCardIds", List.of());
             d.put("affordableCardIds", List.of());
             d.put("selectablePlayerIds", List.of()); d.remove("paymentPreview");
+            d.remove("cardChoices"); d.remove("promptCard"); d.remove("sourceCard");
+            d.remove("selection");
+            d.remove("targets"); d.remove("sourceCardId"); d.remove("sourceAbilityId");
+            d.remove("browser"); d.remove("operation"); d.remove("api"); d.remove("details");
             return new Snapshot(null, d, s.version);
         }
         return s;
@@ -373,6 +426,21 @@ final class WebInteraction {
         if (input == null || p == null) throw new IllegalArgumentException("当前无法操作");
         switch (id == null ? "" : id) {
             case "pass": case "ok":
+                if (m.containsKey("cardIds")) {
+                    if (!(input instanceof InputLondonMulligan mulligan) || !(m.get("cardIds") instanceof List<?> ids)
+                            || ids.size() != mulligan.getCardsToReturn()) throw new IllegalArgumentException("请选择正确数量的置底卡牌");
+                    List<Card> ordered = new ArrayList<>();
+                    for (Object value : ids) {
+                        if (!(value instanceof String fid) || !((List<String>) s.descriptor.get("legalCardIds")).contains(fid))
+                            throw new IllegalArgumentException("这张牌当前不可置底");
+                        CardView cv = gui.findCard(Integer.parseInt(fid));
+                        Card card = cv == null ? null : p.getCard(cv);
+                        if (card == null || ordered.contains(card)) throw new IllegalArgumentException("置底卡牌重复或已移区");
+                        ordered.add(card);
+                    }
+                    if (!mulligan.setSelectedCardsForReturn(ordered)) throw new IllegalArgumentException("置底选择已失效");
+                    input.selectButtonOK(); break;
+                }
                 if (!Boolean.TRUE.equals(s.descriptor.get("canConfirm"))) throw new IllegalArgumentException("当前无法确认");
                 if (input instanceof InputPayMana) synchronized (manualPayments) { manualPayments.add(input); }
                 input.selectButtonOK(); break;

@@ -11,6 +11,7 @@ import com.google.common.collect.Maps;
 import forge.game.ability.AbilityUtils;
 import forge.game.ability.SpellAbilityEffect;
 import forge.game.card.Card;
+import forge.game.PlayerResult;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.util.Lang;
@@ -65,7 +66,8 @@ public class ChooseNumberEffect extends SpellAbilityEffect {
             if (random) {
                 chosen = MyRandom.getRandom().nextInt((max - min) + 1) + min;
                 //TODO more useful notify for RepeatEach -> ChooseNumber with random
-                p.getGame().getAction().notifyOfValue(sa, p, Integer.toString(chosen), null);
+                if (!secretlyChoose) p.getGame().getAction().notifyOfResult(sa, p, Integer.toString(chosen), null,
+                        p, "random", Integer.toString(chosen));
             } else {
                 String title = sa.hasParam("ListTitle") ? sa.getParam("ListTitle") : Localizer.getInstance().getMessage("lblChooseNumber");
                 if (anyNumber) {
@@ -93,9 +95,9 @@ public class ChooseNumberEffect extends SpellAbilityEffect {
             } else {
                 source.setChosenNumber(chosen);
             }
-            if (sa.hasParam("Notify")) {
-                p.getGame().getAction().notifyOfValue(sa, source, Localizer.getInstance().
-                getMessage("lblPlayerPickedChosen", p.getName(), chosen), p);
+            if (sa.hasParam("Notify") && !secretlyChoose) {
+                p.getGame().getAction().notifyOfResult(sa, source, Localizer.getInstance().
+                getMessage("lblPlayerPickedChosen", p.getName(), chosen), p, p, "number", Integer.toString(chosen));
             }
             if (sa.hasParam("Guesser") && chosen != null) { // if nothing was chosen, there is nothing to guess
                 final FCollectionView<Player> gChoices = 
@@ -146,7 +148,12 @@ public class ChooseNumberEffect extends SpellAbilityEffect {
             }
 
             boolean matched = highestNum.size() == chooseMap.size();
-            source.getGame().getAction().notifyOfValue(sa, source, sb.toString(), null);
+            List<PlayerResult> results = new ArrayList<>();
+            if (guessPair != null) results.add(new PlayerResult(guessPair.getKey(), "number", String.valueOf(guessPair.getValue())));
+            for (Entry<Player, Integer> entry : chooseMap.entrySet()) {
+                results.add(new PlayerResult(entry.getKey(), "secretNumber", String.valueOf(entry.getValue())));
+            }
+            source.getGame().getAction().notifyOfResults(sa, source, sb.toString(), null, results);
 
             if (sa.hasParam("ChooseNumberSubAbility")) {
                 SpellAbility sub = sa.getAdditionalAbility("ChooseNumberSubAbility");

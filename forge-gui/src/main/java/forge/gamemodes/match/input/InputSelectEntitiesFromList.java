@@ -117,6 +117,11 @@ public class InputSelectEntitiesFromList<T extends GameEntity> extends InputSele
         }
 
         final boolean entityWasSelected = selected.contains(c);
+        if (!entityWasSelected && !autoConfirmSelection() && selected.size() >= max) {
+            if (max != 1) return false;
+            for (T previous : new ArrayList<>(selected)) onSelectStateChanged(previous, false);
+            selected.clear();
+        }
         if (entityWasSelected) {
             selected.remove(c);
         } else {
@@ -128,6 +133,12 @@ public class InputSelectEntitiesFromList<T extends GameEntity> extends InputSele
     }
 
     // might re-define later
+    @Override
+    protected boolean autoConfirmSelection() {
+        return !getController().getGui().requiresCardSelectionConfirmation()
+                || !validChoices.stream().allMatch(entity -> entity instanceof Card);
+    }
+
     @Override
     protected boolean hasEnoughTargets() { return selected.size() >= min; }
     @Override

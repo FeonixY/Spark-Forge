@@ -59,7 +59,9 @@ public class VentureEffect extends SpellAbilityEffect {
         Map<ICardFace, String> mapping = StaticData.instance().getAllTokens().getRules().entrySet()
                 .stream().filter(filter).collect(Collectors.toMap(e -> e.getValue().getMainPart(), Map.Entry::getKey, (a,b) -> a, TreeMap::new));
         String message = Localizer.getInstance().getMessage("lblChooseDungeon");
-        ICardFace chosen = player.getController().chooseSingleCardFace(sa, Lists.newArrayList(mapping.keySet()), message);
+        // A forced dungeon (currently Undercity) is not a player decision.
+        ICardFace chosen = mapping.size() == 1 ? mapping.keySet().iterator().next()
+                : player.getController().chooseSingleCardFace(sa, Lists.newArrayList(mapping.keySet()), message);
         if (chosen == null) {
             return null;
         }
@@ -114,6 +116,9 @@ public class VentureEffect extends SpellAbilityEffect {
 
         final Game game = player.getGame();
         Card dungeon = getDungeonCard(sa, player);
+        if (dungeon == null) {
+            return;
+        }
         String room = dungeon.getCurrentRoom();
 
         String nextRoom;

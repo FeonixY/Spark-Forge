@@ -133,7 +133,7 @@ public class ChooseTypeEffect extends SpellAbilityEffect {
                     choice = p.getController().chooseSomeType(type, sa, validTypes);
                 }
 
-                if (!secret) p.getGame().getAction().notifyOfValue(sa, p, choice, noNotify);
+                if (!secret) p.getGame().getAction().notifyOfResult(sa, p, choice, noNotify, p, "type", choice);
 
                 if (sa.hasParam("Note")) {
                     card.addNotedType(choice);

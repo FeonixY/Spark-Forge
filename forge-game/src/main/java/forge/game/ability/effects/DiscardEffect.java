@@ -162,12 +162,11 @@ public class DiscardEffect extends SpellAbilityEffect {
 
                 String message = Localizer.getInstance().getMessage("lblDoYouWantDiscardYourHand");
                 if (sa.hasParam("Optional")) {
-                    if (!p.getController().confirmAction(sa, PlayerActionConfirmMode.Random, message, null)) {
+                    boolean useEffect = p.getController().confirmAction(sa, PlayerActionConfirmMode.Random, message, null);
+                    game.getAction().notifyOfResult(sa, p, p.getName() + (useEffect ? " uses the effect." : " does not use the effect."), p,
+                            p, "optionalEffect", Boolean.toString(useEffect));
+                    if (!useEffect) {
                         continue;
-                    } else if (discarders.size() > 1) {
-                        // later players need to know the decision
-                        message = Localizer.getInstance().getMessage("lblPlayerKeepNCardsHand", p.getName(), p.getZone(ZoneType.Hand).size());
-                        game.getAction().notifyOfValue(sa, p, message, p);
                     }
                 }
 

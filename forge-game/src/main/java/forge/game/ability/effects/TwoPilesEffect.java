@@ -145,7 +145,7 @@ public class TwoPilesEffect extends SpellAbilityEffect {
                 } else {
                     notification.append("(" + Localizer.getInstance().getMessage("lblEmptyPile") + ")");
                 }
-                p.getGame().getAction().notifyOfValue(sa, chooser, notification.toString(), chooser);
+                p.getGame().getAction().notifyOfResult(sa, chooser, notification.toString(), chooser, chooser, "pileSelection", "");
             }
 
 

@@ -14,11 +14,13 @@ import java.util.function.Supplier;
 /** Immutable visual history: fast engine events survive coalesced GUI snapshots. */
 public final class WebPresentation {
     private final String streamId = UUID.randomUUID().toString();
+    String streamId() { return streamId; }
     private final Deque<Map<String, Object>> events = new ArrayDeque<>();
     private final GameView game;
     private final Supplier<PlayerView> viewer;
     private final Runnable changed;
     private long sequence;
+    private long delivered;
     private final Map<Integer, Set<Mana>> knownMana = new HashMap<>();
 
     WebPresentation(GameView game, Supplier<PlayerView> viewer, Runnable changed) {
@@ -37,12 +39,14 @@ public final class WebPresentation {
             rememberMana(e.player(), e.mode() == EventValueChangeType.Added);
         } else if (event instanceof GameEventSpellAbilityCast e) {
             record("cast", e.sa().getHostCard(), Map.of("abilityId", e.sa().getId(),
-                    "stackId", e.si().getId(), "isSpell", e.sa().isSpell(), "targets", targets(e)));
+                    "stackId", e.si().getId(), "isSpell", e.sa().isSpell(), "targets", targets(e),
+                    "stackKind", e.sa().isSpell() ? "spell" : e.si().isTrigger() ? "triggered" : "activated",
+                    "note", e.si().getText() == null ? "" : e.si().getText()));
         } else if (event instanceof GameEventSpellResolved e) {
             record("resolve", e.spell().getHostCard(), Map.of("abilityId", e.spell().getId(),
-                    "fizzled", e.hasFizzled()));
+                    "fizzled", e.hasFizzled(), "isSpell", e.spell().isSpell()));
         } else if (event instanceof GameEventSpellRemovedFromStack e) {
-            record("leaveStack", e.sa().getHostCard(), Map.of("abilityId", e.sa().getId()));
+            record("leaveStack", e.sa().getHostCard(), Map.of("abilityId", e.sa().getId(), "isSpell", e.sa().isSpell()));
         } else if (event instanceof GameEventLandPlayed e) {
             record("land", e.land(), Map.of());
         } else if (event instanceof GameEventAttackersDeclared e) {
@@ -105,16 +109,10 @@ public final class WebPresentation {
     }
 
     private List<Map<String, Object>> targets(GameEventSpellAbilityCast event) {
-        List<Map<String, Object>> targets = new ArrayList<>();
-        if (event.si().getTargetCards() != null) for (CardView card : event.si().getTargetCards()) {
-            targets.add(Map.of("kind", "card", "fid", String.valueOf(card.getId()), "name", "目标"));
-        }
         List<PlayerView> players = new ArrayList<>();
         if (game.getPlayers() != null) game.getPlayers().forEach(players::add);
-        if (event.si().getTargetPlayers() != null) for (PlayerView player : event.si().getTargetPlayers()) {
-            targets.add(Map.of("kind", "player", "player", GameViewSerializer.playerId(player, players),
-                    "name", player.getName()));
-        }
+        List<Map<String,Object>> targets=new ArrayList<>();
+        for(var part=event.si();part!=null;part=part.getSubInstance())targets.addAll(WebTargeting.stackTargets(part,players));
         return List.copyOf(targets);
     }
 
@@ -123,19 +121,26 @@ public final class WebPresentation {
         if (card == null || you == null || !card.canBeShownTo(you)) return;
         Map<String, Object> entry = new LinkedHashMap<>(details);
         entry.put("kind", kind);
-        entry.put("card", Collections.unmodifiableMap(GameViewSerializer.cardRef(card)));
+        entry.put("card", Collections.unmodifiableMap(GameViewSerializer.visibleCardRef(card,you)));
         List<PlayerView> players = new ArrayList<>();
         if (game.getPlayers() != null) game.getPlayers().forEach(players::add);
         entry.putIfAbsent("player", GameViewSerializer.playerId(card.getController(), players));
         synchronized (this) {
             entry.put("sequence", ++sequence);
             events.addLast(Collections.unmodifiableMap(entry));
-            while (events.size() > 128) events.removeFirst();
+            trimDelivered();
         }
         changed.run();
     }
 
     synchronized Map<String, Object> snapshot() {
         return Map.of("streamId", streamId, "sequence", sequence, "events", List.copyOf(events), "manaEvents", true);
+    }
+
+    synchronized long sequence() { return sequence; }
+    synchronized void acknowledge(long through) { delivered=Math.max(delivered,through);trimDelivered(); }
+    private void trimDelivered() {
+        // Preserve unsent events even when >128 occur before a coalesced state push.
+        while(events.size()>128 && ((Number)events.getFirst().get("sequence")).longValue()<=delivered)events.removeFirst();
     }
 }

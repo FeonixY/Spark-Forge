@@ -378,6 +378,10 @@ public final class InputSelectTargets extends InputSyncronizedBase {
     }
 
     public CardView getTargetingCard() { return sa.getHostCard().getView(); }
+    public SpellAbility getTargetingAbility() { return sa; }
+    public List<CardView> getCandidateCardViews() { return choices.stream().map(Card::getView).toList(); }
+    public int getMinimumTargets() { return numTargets != null ? numTargets : sa.getMinTargets(); }
+    public int getMaximumTargets() { return numTargets != null ? numTargets : sa.getMaxTargets(); }
 
     public boolean selectPlayerForMacro(final Player player, final ITriggerEvent triggerEvent) {
         final int oldTargetCount = targets.size();

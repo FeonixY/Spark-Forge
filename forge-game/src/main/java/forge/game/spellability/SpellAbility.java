@@ -2378,6 +2378,7 @@ public abstract class SpellAbility extends CardTraitBase implements ISpellAbilit
         view.updateDescription(this);
         view.updatePromptIfOnlyPossibleAbility(this);
         view.updateIsSpell(this);
+        view.updateSourceTrigger(this);
         return view;
     }
 

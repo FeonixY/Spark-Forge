@@ -5,7 +5,6 @@ import java.util.Map;
 import java.util.Map.Entry;
 
 import com.google.common.collect.Iterables;
-import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 
 import forge.game.ability.AbilityUtils;
@@ -19,7 +18,6 @@ import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.util.Aggregates;
 import forge.util.Lang;
-import forge.util.Localizer;
 
 public class MultiplePilesEffect extends SpellAbilityEffect {
 
@@ -75,16 +73,7 @@ public class MultiplePilesEffect extends SpellAbilityEffect {
             }
             pool = CardLists.getValidCards(pool, valid, source.getController(), source, sa);
 
-            List<CardCollectionView> pileList = Lists.newArrayList();
-
-            for (int i = 1; i < piles; i++) {
-                int size = pool.size();
-                CardCollectionView pile = p.getController().chooseCardsForEffect(pool, sa, Localizer.getInstance().getMessage("lblChooseCardsInTargetPile", i), 0, size, false, null);
-                pileList.add(pile);
-                pool.removeAll(pile);
-            }
-
-            pileList.add(pool);
+            List<CardCollectionView> pileList = p.getController().divideCardsIntoPiles(pool, sa, piles);
             p.getGame().getAction().notifyOfValue(sa, p, pileList.toString(), p);
             record.put(p, pileList);
         }

@@ -16,7 +16,7 @@ import java.util.Map;
 public final class CardIndex {
     private CardIndex() {}
 
-    public record Entry(String id, String zh) {}
+    public record Entry(String id, String zh, String face) {}
 
     private static volatile Map<String, Entry> index;
 
@@ -58,11 +58,21 @@ public final class CardIndex {
                     Object zh = v.get("zh");
                     Object face = v.get("face");
                     Entry ent = new Entry(id == null ? null : id.toString(),
-                                          zh == null ? "" : zh.toString());
+                                          zh == null ? "" : zh.toString(), "back".equals(String.valueOf(face)) ? "back" : "front");
                     if ("back".equals(String.valueOf(face))) {
                         m.putIfAbsent(name, ent); // don't overwrite a front-face entry
                     } else {
                         m.put(name, ent);         // front-face wins
+                    }
+                }
+                // The database indexes multipart cards by their joined printed name.
+                // Forge's current face uses only the first name (even in the hand).
+                // Preserve explicit reverse-face entries and ordinary names.
+                for (var e : new HashMap<>(m).entrySet()) {
+                    if (e.getKey().contains(" // ")) {
+                        String[] faces = e.getKey().split(" // ", 2);
+                        m.putIfAbsent(faces[0], e.getValue());
+                        m.putIfAbsent(faces[1], new Entry(e.getValue().id(), "", "front"));
                     }
                 }
             }

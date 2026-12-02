@@ -61,12 +61,14 @@ public abstract class InputSelectManyBase<T extends GameEntity> extends InputSyn
     }
 
     protected void refresh() {
-        if (hasAllTargets()) {
+        if (hasAllTargets() && autoConfirmSelection()) {
             selectButtonOK();
         } else {
             this.showMessage();
         }
     }
+
+    protected boolean autoConfirmSelection() { return true; }
 
     protected abstract boolean hasEnoughTargets();
     protected abstract boolean hasAllTargets();
@@ -111,6 +113,8 @@ public abstract class InputSelectManyBase<T extends GameEntity> extends InputSyn
     }
 
     public abstract Collection<T> getSelected();
+    public final int getMinChoices() { return min; }
+    public final int getMaxChoices() { return max; }
     public T getFirstSelected() { return Iterables.getFirst(getSelected(), null); }
 
     @Override

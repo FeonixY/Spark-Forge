@@ -1054,9 +1054,11 @@ public class Player extends GameEntity implements Comparable<Player> {
         final CardCollection topN = getTopXCardsFromLibrary(num);
 
         if (!topN.isEmpty()) {
+            getGame().fireEvent(new GameEventLibraryReordering(getView(), topN.size()));
             final Pair<CardCollection, CardCollection> lists = getController().arrangeForSurveil(topN);
             final CardCollection toTop = lists.getLeft();
             final CardCollection toGrave = lists.getRight();
+            final List<CardView> keptOrder = toTop == null ? List.of() : toTop.stream().map(Card::getView).toList();
 
             int numToGrave = 0;
             int numToTop = 0;
@@ -1084,6 +1086,7 @@ public class Player extends GameEntity implements Comparable<Player> {
             }
 
             getGame().fireEvent(new GameEventSurveil(PlayerView.get(this), numToTop, numToGrave));
+            getGame().fireEvent(new GameEventLibraryArranged(getView(), getView(), keptOrder, List.of(), topN.size()));
         }
 
         final Map<AbilityKey, Object> runParams = AbilityKey.mapFromPlayer(this);
@@ -1212,7 +1215,11 @@ public class Player extends GameEntity implements Comparable<Player> {
                 }
             }
 
-            c = game.getAction().moveTo(hand, c, cause, params);
+            final Map<AbilityKey, Object> drawParams = AbilityKey.newMap();
+            if (params != null) drawParams.putAll(params);
+            // The source slot of an actual draw (including bottom draws) is public.
+            drawParams.put(AbilityKey.LibraryPositionKnown, library.getCards().indexOf(c));
+            c = game.getAction().moveTo(hand, c, cause, drawParams);
             drawn.add(c);
 
             // CR 121.6c additional actions can't be performed when draw gets replaced
@@ -1579,7 +1586,10 @@ public class Player extends GameEntity implements Comparable<Player> {
         }
 
         for (Card m : milled) {
-            Card moved = game.getAction().moveTo(destination, m, sa, params);
+            Map<AbilityKey, Object> millParams = AbilityKey.newMap();
+            if (params != null) millParams.putAll(params);
+            millParams.put(AbilityKey.LibraryPositionKnown, getCardsIn(ZoneType.Library).indexOf(m));
+            Card moved = game.getAction().moveTo(destination, m, sa, millParams);
             moved.setMilled(true);
 
             final Map<AbilityKey, Object> runParams = AbilityKey.mapFromPlayer(this);

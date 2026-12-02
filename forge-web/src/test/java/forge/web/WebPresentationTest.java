@@ -64,6 +64,19 @@ public class WebPresentationTest {
         assertEquals(((Map<?,?>)events().get(0).get("card")).get("tapped"),true);
         assertEquals(before,history.snapshot(),"Sending again must not consume or mutate history");
     }
+    @Test public void activatedAbilitiesKeepTheirOwnStackIdentityAndDoNotBecomeSpellsInHistory() {
+        Card tome=add("Jayemdae Tome",player,ZoneType.Battlefield);
+        var ability=tome.getSpellAbilities().stream().filter(sa->!sa.isSpell()).findFirst().orElseThrow();ability.setActivatingPlayer(player);
+        var first=new SpellAbilityStackInstance(ability);var second=new SpellAbilityStackInstance(ability.copy());
+        history.receive(new GameEventSpellAbilityCast(ability,first,0));
+        history.receive(new GameEventSpellAbilityCast(second.getSpellAbility(),second,1));
+        history.receive(new GameEventSpellResolved(ability,false));
+        history.receive(new GameEventSpellRemovedFromStack(ability.getView()));
+        var events=events();assertEquals(events.size(),4);
+        assertEquals(events.get(0).get("stackKind"),"activated");assertNotEquals(events.get(0).get("stackId"),events.get(1).get("stackId"));
+        for(var event:events)assertEquals(event.get("isSpell"),false);
+        assertEquals(tome.getZone().getZoneType(),ZoneType.Battlefield);
+    }
     @Test public void nonbasicSourceUsesActualProducedColorsAndPreservesQuantity() {
         Card tower=add("Command Tower",player,ZoneType.Battlefield);
         player.getManaPool().addManaNoEvent(new Mana(MagicColor.GREEN,tower,null,player));
@@ -108,8 +121,11 @@ public class WebPresentationTest {
     @Test public void historyIsBoundedAndKeepsMonotonicSequence() {
         Card land=add("Forest",player,ZoneType.Battlefield);
         for(int i=0;i<140;i++)history.receive(new GameEventCardTapped(land,true));
-        assertEquals(events().size(),128);assertEquals(events().get(0).get("sequence"),13L);
+        assertEquals(events().size(),140,"Unsent events must survive a coalesced push");
+        assertEquals(events().get(0).get("sequence"),1L);
         assertEquals(history.snapshot().get("sequence"),140L);
+        history.acknowledge(140);
+        assertEquals(events().size(),128);assertEquals(events().get(0).get("sequence"),13L);
     }
     @Test public void untapsAreNotReplayedAsPaymentsAndLandPlaysHaveTheirOwnEvent() {
         Card land=add("Forest",player,ZoneType.Battlefield);

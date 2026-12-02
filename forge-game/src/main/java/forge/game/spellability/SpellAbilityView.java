@@ -78,6 +78,13 @@ public class SpellAbilityView extends TrackableObject implements IHasCardView {
         set(TrackableProperty.SA_IsSpell, sa.isSpell());
     }
 
+    public boolean isTrigger() {
+        return (Integer)this.get(TrackableProperty.SourceTrigger) > 0;
+    }
+    void updateSourceTrigger(SpellAbility sa) {
+        set(TrackableProperty.SourceTrigger, sa.getSourceTrigger());
+    }
+
     @Override
     public CardView getCardView() {
         return getHostCard();

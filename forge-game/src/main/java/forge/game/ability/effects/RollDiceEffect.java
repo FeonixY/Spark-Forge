@@ -274,7 +274,7 @@ public class RollDiceEffect extends SpellAbilityEffect {
                 sb.append("\r\n").append(Localizer.getInstance().getMessage("lblNaturalRolls",
                         StringUtils.join(getNaturalResults(resultsList), ", ")));
             }
-            player.getGame().getAction().notifyOfValue(sa, player, sb.toString(), null);
+            player.getGame().getAction().notifyOfResult(sa, player, sb.toString(), null, player, "dice", rollResults);
             player.addDieRollThisTurn(getFinalResults(resultsList));
         }
 
@@ -496,7 +496,7 @@ public class RollDiceEffect extends SpellAbilityEffect {
         if (sa.hasParam("ChosenSVar")) {
             int chosen = player.getController().chooseNumber(sa, Localizer.getInstance().getMessage("lblChooseAResult"), rolls, player);
             String message = Localizer.getInstance().getMessage("lblPlayerChooseValue", player, chosen);
-            player.getGame().getAction().notifyOfValue(sa, player, message, player);
+            player.getGame().getAction().notifyOfResult(sa, player, message, player, player, "diceChoice", Integer.toString(chosen));
             sa.setSVar(sa.getParam("ChosenSVar"), Integer.toString(chosen));
             if (sa.hasParam("OtherSVar")) {
                 int other = rolls.get(0);

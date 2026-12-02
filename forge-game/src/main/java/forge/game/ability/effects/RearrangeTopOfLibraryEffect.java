@@ -101,10 +101,14 @@ public class RearrangeTopOfLibraryEffect extends SpellAbilityEffect {
 
         CardCollection topCards = player.getTopXCardsFromLibrary(numCards);
 
+        player.getGame().fireEvent(new forge.game.event.GameEventLibraryReordering(player.getView(),topCards.size()));
         CardCollectionView orderedCards = activator.getController().orderMoveToZoneList(topCards, ZoneType.Library, sa);
         for (Card next : orderedCards) {
             player.getGame().getAction().moveToLibrary(next, 0, sa);
         }
+        java.util.List<forge.game.card.CardView> finalTop = new java.util.ArrayList<>();
+        for (Card card : orderedCards) finalTop.add(0,card.getView());
+        player.getGame().fireEvent(new forge.game.event.GameEventLibraryArranged(activator.getView(),player.getView(),finalTop,java.util.List.of(),topCards.size()));
         if (mayshuffle && activator.getController().confirmAction(sa, null, Localizer.getInstance().getMessage("lblDoyouWantShuffleTheLibrary"), null)) {
             player.shuffle(sa);
         }

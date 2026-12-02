@@ -87,6 +87,7 @@ public enum TrackableProperty {
     Remembered(TrackableTypes.StringType),
     NamedCard(TrackableTypes.StringListType),
     PlayerMayLook(TrackableTypes.PlayerViewCollectionType, FreezeMode.IgnoresFreeze),
+    PlayerMayLookLibraryPosition(TrackableTypes.PlayerViewCollectionType, FreezeMode.IgnoresFreeze),
     EntityAttachedTo(TrackableTypes.GameEntityViewType),
     EncodedCards(TrackableTypes.CardViewCollectionType),
     UntilLeavesBattlefield(TrackableTypes.CardViewCollectionType),
@@ -257,7 +258,12 @@ public enum TrackableProperty {
     PlayerTurn(TrackableTypes.PlayerViewType, FreezeMode.IgnoresFreeze),
     Phase(TrackableTypes.EnumType(PhaseType.class), FreezeMode.IgnoresFreeze),
     Object(TrackableTypes.ObjectType, FreezeMode.IgnoresFreeze),
-    Dependencies(TrackableTypes.StringType);
+    Dependencies(TrackableTypes.StringType),
+    // Append to preserve existing ordinal-based network property IDs.
+    StackAbilityId(TrackableTypes.IntegerType),
+    TargetSpellAbilityIds(TrackableTypes.IntegerSetType),
+    Solved(TrackableTypes.BooleanType),
+    UnlockedRooms(TrackableTypes.StringSetType);
 
     public enum FreezeMode {
         IgnoresFreeze,

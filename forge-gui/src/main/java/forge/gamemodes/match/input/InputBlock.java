@@ -74,7 +74,7 @@ public class InputBlock extends InputSyncronizedBase {
         getController().pushBlockerCandidates(defender, combat);
         // could add "Reset Blockers" button
         Localizer localizer = Localizer.getInstance();
-        getController().getGui().updateButtons(getOwner(), true, false, true);
+        getController().getGui().updateButtons(getOwner(), CombatUtil.validateBlocks(combat, defender) == null, false, true);
 
         if (currentAttacker == null) {
             showMessage(localizer.getMessage("lblSelectBlockTarget"));

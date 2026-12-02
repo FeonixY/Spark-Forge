@@ -71,6 +71,13 @@ public class TargetSelection {
     }
 
     public final boolean chooseTargets(Integer numTargets, Collection<Integer> divisionValues, Predicate<GameObject> filter, boolean optional, boolean canFilterMustTarget) {
+        try(var scope=controller.getGui().beginDecision("target",ability.getApi()==null?"":ability.getApi().name(),ability.getHostCard().getView(),
+                Map.of("SourceAbilityId",String.valueOf(ability.getId()),"StackKind",ability.isSpell()?"spell":ability.isTrigger()?"triggered":"activated"))) {
+            return chooseTargetsInScope(numTargets,divisionValues,filter,optional,canFilterMustTarget);
+        }
+    }
+
+    private boolean chooseTargetsInScope(Integer numTargets, Collection<Integer> divisionValues, Predicate<GameObject> filter, boolean optional, boolean canFilterMustTarget) {
         if (!ability.usesTargeting()) {
             throw new RuntimeException("TargetSelection.chooseTargets called for ability that does not target - " + ability);
         }

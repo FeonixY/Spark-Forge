@@ -86,10 +86,35 @@ public class GameAction {
         game = game0;
     }
 
+    @SuppressWarnings("unchecked")
+    private static List<PlayerView> identityViewers(Map<AbilityKey, Object> params) {
+        return params != null && params.get(AbilityKey.CardIdentityKnown) instanceof List<?>
+                ? (List<PlayerView>) params.get(AbilityKey.CardIdentityKnown) : List.of();
+    }
+
+    /** Call only when the operation's recipient knows the resulting order, never after randomization. */
+    public void revealLibraryPositions(Iterable<Card> cards, Iterable<Player> viewers) {
+        Map<Player, Map<Integer, CardView>> positions = new HashMap<>();
+        for (Card card : cards) if (card.isInZone(ZoneType.Library)) {
+            Player owner = card.getZone().getPlayer();
+            positions.computeIfAbsent(owner, k -> new HashMap<>())
+                    .put(owner.getCardsIn(ZoneType.Library).indexOf(card), card.getView());
+        }
+        for (Player viewer : viewers) for (var entry : positions.entrySet())
+            game.fireEvent(new GameEventLibraryPositionsKnown(viewer.getView(), entry.getKey().getView(), entry.getValue()));
+    }
+
     public Card changeZone(final Zone zoneFrom, Zone zoneTo, final Card c, Integer position, SpellAbility cause) {
         return changeZone(zoneFrom, zoneTo, c, position, cause, null);
     }
     private Card changeZone(final Zone zoneFrom, Zone zoneTo, final Card c, Integer position, SpellAbility cause, Map<AbilityKey, Object> params) {
+        final Integer libraryOrigin = zoneFrom != null && zoneFrom.is(ZoneType.Library) ? zoneFrom.getCards().indexOf(c) : null;
+        // LKI copies omit look permissions. Capture actual source visibility before mutation.
+        // A library candidate pool does not identify a subsequent private selection.
+        final List<PlayerView> originViewers = zoneFrom == null || zoneFrom.is(ZoneType.Library) ? List.of()
+                : game.getPlayers().stream().map(Player::getView)
+                    .filter(viewer -> c.getView().getZone() == zoneFrom.getZoneType()
+                            && c.getView().canBeShownTo(viewer) && c.getView().canFaceDownBeShownTo(viewer)).toList();
         // 111.11. A copy of a permanent spell becomes a token as it resolves.
         // The token has the characteristics of the spell that became that token.
         // The token is not “created” for the purposes of any replacement effects or triggered abilities that refer to creating a token.
@@ -579,7 +604,13 @@ public class GameAction {
         }
 
         // play the change zone sound
-        game.fireEvent(new GameEventCardChangeZone(c, zoneFrom, zoneTo));
+        game.fireEvent(new GameEventCardChangeZone(c.getView(), zoneFrom == null ? null : zoneFrom.getView(), zoneTo.getView(),
+                lastKnownInfo.getView(), copied.getView(), copied.isFaceDown()
+                || cause != null && (cause.isCastFaceDown() || cause.hasParam("ExileFaceDown") || cause.hasParam("FaceDown")),
+                libraryOrigin, zoneTo.is(ZoneType.Library) ? zoneTo.getCards().indexOf(copied) : null,
+                params != null && libraryOrigin != null && libraryOrigin.equals(params.get(AbilityKey.LibraryPositionKnown)),
+                (cause == null || params != null && Boolean.TRUE.equals(params.get(AbilityKey.LibraryDestinationKnown))),
+                identityViewers(params), originViewers));
 
         game.getTriggerHandler().clearActiveTriggers(copied, null);
         game.getTriggerHandler().registerActiveTrigger(copied, false);
@@ -2272,6 +2303,30 @@ public class GameAction {
         }
     }
 
+    /** Public results also reach their actor's web client; legacy clients retain their exclusions. */
+    public void notifyOfResult(SpellAbility sa, GameObject related, String legacyValue, Player except,
+                               Player actor, String kind, String value) {
+        notifyOfResults(sa, related, legacyValue, except, List.of(new PlayerResult(actor, kind, value)));
+    }
+
+    public void notifyOfResults(SpellAbility sa, GameObject related, String legacyValue, Player except,
+                                List<PlayerResult> results) {
+        if (sa != null) {
+            String name = sa.getHostCard().getTranslatedName();
+            legacyValue = TextUtil.fastReplace(legacyValue, "CARDNAME", name);
+            legacyValue = TextUtil.fastReplace(legacyValue, "NICKNAME", Lang.getInstance().getNickName(name));
+            results = results.stream().map(r -> new PlayerResult(r.player(), r.kind(),
+                    TextUtil.fastReplace(TextUtil.fastReplace(r.value(), "CARDNAME", name),
+                            "NICKNAME", Lang.getInstance().getNickName(name)))).toList();
+        }
+        for (Player recipient : game.getPlayers()) {
+            if (recipient == except && results.stream().noneMatch(r -> r.player() == recipient)) continue;
+            boolean handled = (sa == null || !sa.isManaAbility())
+                    && recipient.getController().notifyOfPlayerResults(results);
+            if (!handled && recipient != except) recipient.getController().notifyOfValue(sa, related, legacyValue);
+        }
+    }
+
     private void drawStartingHand(Player p1) {
         //check initial hand
         List<Card> lib1 = Lists.newArrayList(p1.getZone(ZoneType.Library).getCards().threadSafeIterable());
@@ -2633,6 +2688,8 @@ public class GameAction {
             final Player p = e.getKey();
             final CardCollection toTop = e.getValue().getLeft();
             final CardCollection toBottom = e.getValue().getRight();
+            final List<CardView> knownTop = toTop == null ? List.of() : toTop.stream().map(Card::getView).toList();
+            final List<CardView> knownBottom = toBottom == null ? List.of() : toBottom.stream().map(Card::getView).toList();
             int numLookedAt = 0;
             if (toTop != null) {
                 numLookedAt += toTop.size();
@@ -2648,6 +2705,7 @@ public class GameAction {
                 }
             }
 
+            game.fireEvent(new GameEventLibraryArranged(p.getView(), p.getView(), knownTop, knownBottom));
             if (cause != null) {
                 final Map<AbilityKey, Object> runParams = AbilityKey.mapFromPlayer(p);
                 runParams.put(AbilityKey.ScryNum, numLookedAt);

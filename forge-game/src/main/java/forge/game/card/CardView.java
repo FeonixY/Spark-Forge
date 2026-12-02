@@ -199,6 +199,15 @@ public class CardView extends GameEntityView {
         return get(TrackableProperty.Room);
     }
 
+    public boolean isSolved() { return get(TrackableProperty.Solved); }
+    public Set<String> getUnlockedRooms() { return get(TrackableProperty.UnlockedRooms); }
+    void updatePresentationState(Card c) {
+        set(TrackableProperty.Solved, c.isSolved());
+        Set<String> rooms = new HashSet<>();
+        if (c.getUnlockedRooms() != null) for (CardStateName room : c.getUnlockedRooms()) rooms.add(room.name());
+        set(TrackableProperty.UnlockedRooms, rooms);
+    }
+
     public String getFacedownImageKey() {
         return get(TrackableProperty.FacedownImageKey);
     }
@@ -627,6 +636,14 @@ public class CardView extends GameEntityView {
         flagAsChanged(TrackableProperty.NamedCard);
     }
 
+    public boolean mayPlayerLookLibraryPosition(PlayerView viewer) {
+        TrackableCollection<PlayerView> permitted = get(TrackableProperty.PlayerMayLookLibraryPosition);
+        return permitted != null && permitted.indexOf(viewer) != -1;
+    }
+    void setLibraryPositionViewers(Iterable<Player> viewers) {
+        set(TrackableProperty.PlayerMayLookLibraryPosition, PlayerView.getCollection(viewers));
+    }
+
     public boolean mayPlayerLook(PlayerView pv) {
         TrackableCollection<PlayerView> col = get(TrackableProperty.PlayerMayLook);
         // TODO don't use contains as it only queries the backing HashSet which is problematic for netplay because of unsynchronized player ids
@@ -1031,6 +1048,7 @@ public class CardView extends GameEntityView {
     }
 
     void updateState(Card c) {
+        updatePresentationState(c);
         updateName(c);
         updateZoneText(c);
         updateDamage(c);
@@ -1042,7 +1060,9 @@ public class CardView extends GameEntityView {
             updateIntensity(c);
         }
 
-        if (getBackup() == null && !c.isFaceDown() && (c.isDoubleFaced() || c.isFlipCard() || c.isAdventureCard() || c.isCloned())) {
+        // Mutate uses clone states without setting isCloned(). Keep the physical
+        // card's printed face when that same object becomes a lower component.
+        if (getBackup() == null && !c.isFaceDown() && (c.isDoubleFaced() || c.isFlipCard() || c.isAdventureCard() || c.isCloned() || c.hasMergedCard())) {
             set(TrackableProperty.PaperCardBackup, c.getPaperCard());
         }
 
@@ -1150,16 +1170,16 @@ public class CardView extends GameEntityView {
                 alternateStateView.updateName(alternateState);
                 alternateStateView.updatePower(c); //ensure power, toughness, and loyalty updated when current state changes
                 alternateStateView.updateToughness(c);
-                alternateStateView.updateLoyalty(c);
-                alternateStateView.updateDefense(c);
+                alternateStateView.updateLoyalty(alternateState.getBaseLoyalty());
+                alternateStateView.updateDefense(alternateState.getBaseDefense());
 
                 // update the color only while in Game
                 if (c.getGame() != null) {
                     alternateStateView.updateColors(alternateState);
                 }
             } else {
-                alternateStateView.updateLoyalty(alternateState);
-                alternateStateView.updateDefense(alternateState);
+                alternateStateView.updateLoyalty(alternateState.getBaseLoyalty());
+                alternateStateView.updateDefense(alternateState.getBaseDefense());
             }
             alternateState.getView().updateKeywords(c, alternateState);
         }

@@ -166,6 +166,22 @@ public class WebMulliganTest {
         assertEquals(List.copyOf(input.getSelectedCards()), List.of(second, third));
     }
 
+    @Test public void atomicBottomSelectionValidatesBeforeChangingAnythingAndPreservesOrder() throws Exception {
+        InputLondonMulligan input = new InputLondonMulligan(controller, player, 2);
+        Card first = player.getCardsIn(ZoneType.Hand).get(0), second = player.getCardsIn(ZoneType.Hand).get(1);
+        Card foreign = add("Forest", ZoneType.Battlefield);
+        SwingUtilities.invokeAndWait(() -> {
+            input.showMessage();
+            assertTrue(input.setSelectedCardsForReturn(List.of(second, first)));
+            assertEquals(List.copyOf(input.getSelectedCards()), List.of(second, first));
+            for (List<Card> invalid : List.of(List.<Card>of(), List.of(first), List.of(first, first), List.of(first, foreign))) {
+                assertFalse(input.setSelectedCardsForReturn(invalid));
+                assertEquals(List.copyOf(input.getSelectedCards()), List.of(second, first));
+            }
+            assertTrue(gui.isOkEnabled());
+        });
+    }
+
     private Card add(String name, ZoneType zone) {
         Card card = Card.fromPaperCard(FModel.getMagicDb().getCommonCards().getCard(name), player);
         card.setGameTimestamp(game.getNextTimestamp());

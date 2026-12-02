@@ -115,7 +115,7 @@ public class ProtectEffect extends SpellAbilityEffect {
             if (null == choice)
                 return;
             gains.add(choice);
-            game.getAction().notifyOfValue(sa, choser, Lang.joinHomogenous(gains), choser);
+            game.getAction().notifyOfResult(sa, choser, Lang.joinHomogenous(gains), choser, choser, "color", choice);
         } else if (sa.getParam("Gains").equals("ChosenColor")) {
             for (final String color : host.getChosenColors()) {
                 gains.add(color.toLowerCase());

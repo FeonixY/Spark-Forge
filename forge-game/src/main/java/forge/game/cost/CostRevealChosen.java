@@ -66,14 +66,14 @@ public class CostRevealChosen extends CostPart {
         Card host = ability.getHostCard();
         String o = "";
         if (getType().equals("Player")) {
-            o = host.getChosenPlayer().toString();
+            o = host.getChosenPlayer().getName();
             host.revealChosenPlayer();
         } else if (getType().equals("Type")) {
             o = host.getChosenType();
             host.revealChosenType();
         }
         final String message = Localizer.getInstance().getMessage("lblPlayerReveals", ai, o);
-        ai.getGame().getAction().notifyOfValue(ability, host, message, ai);
+        ai.getGame().getAction().notifyOfResult(ability, host, message, ai, ai, "revealChoice", o);
         return true;
     }
 

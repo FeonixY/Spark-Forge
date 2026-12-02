@@ -469,6 +469,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
         final Card hostCard = sa.getHostCard();
         final Game game = activator.getGame();
         final CardCollection commandCards = new CardCollection();
+        final CardCollection libraryMoved = new CardCollection();
 
         ZoneType destination = ZoneType.smartValueOf(sa.getParam("Destination"));
         final List<ZoneType> origin = Lists.newArrayList();
@@ -478,7 +479,9 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
 
         int libPos = sa.hasParam("LibraryPosition") ? AbilityUtils.calculateAmount(hostCard, sa.getParam("LibraryPosition"), sa) : 0;
         if (sa.hasParam("DestinationAlternative")) {
-            Pair<ZoneType, Integer> pair = handleAltDest(sa, hostCard, destination, libPos, activator);
+            CardCollection positionCards = new CardCollection(tgtCards);
+            for (SpellAbility target : getTargetSpells(sa)) positionCards.add(target.getHostCard());
+            Pair<ZoneType, Integer> pair = handleAltDest(sa, hostCard, destination, libPos, activator, positionCards);
             destination = pair.getKey();
             libPos = pair.getValue();
         }
@@ -576,6 +579,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
             Card movedCard;
             Map<AbilityKey, Object> moveParams = AbilityKey.newMap();
             AbilityKey.addCardZoneTableParams(moveParams, triggerList);
+            moveParams.put(AbilityKey.LibraryDestinationKnown, tgtCards.size() == 1 && !sa.hasParam("RandomOrder"));
 
             if (destination.equals(ZoneType.Battlefield)) {
                 moveParams.put(AbilityKey.SimultaneousETB, tgtCards);
@@ -730,6 +734,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
                 }
 
                 movedCard = game.getAction().moveTo(destination, gameCard, libPos, sa, moveParams);
+                if(destination==ZoneType.Library && movedCard.isInZone(ZoneType.Library))libraryMoved.add(movedCard);
 
                 if (destination.equals(ZoneType.Exile) && lastStateBattlefield.contains(gameCard) && hostCard.equals(gameCard)) {
                     // support Parallax Wave returning itself
@@ -843,6 +848,15 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
         if (combatChanged) {
             game.updateCombatForView();
             game.fireEvent(new GameEventCombatChanged());
+        }
+
+        if (!sa.hasParam("RandomOrder") && tgtCards.size()>1) {
+            if(sa.hasParam("Chooser")) game.getAction().revealLibraryPositions(libraryMoved,List.of(chooser));
+            else for(Player owner:game.getPlayers()) {
+                CardCollection own=new CardCollection();
+                for(Card card:libraryMoved)if(card.getOwner().equals(owner))own.add(card);
+                if(own.size()>1)game.getAction().revealLibraryPositions(own,List.of(owner));
+            }
         }
 
         //reveal command cards that changes zone from command zone to player's hand
@@ -1245,7 +1259,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
             }
 
             if (sa.hasParam("DestinationAlternative")) {
-                Pair<ZoneType, Integer> pair = handleAltDest(sa, source, destination, libraryPos, decider);
+                Pair<ZoneType, Integer> pair = handleAltDest(sa, source, destination, libraryPos, decider, chosenCards);
                 destination = pair.getKey();
                 libraryPos = pair.getValue();
             }
@@ -1301,6 +1315,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
                 final Zone originZone = game.getZoneOf(c);
                 Map<AbilityKey, Object> moveParams = AbilityKey.newMap();
                 moveParams.put(AbilityKey.FoundSearchingLibrary, searchedLibrary);
+                moveParams.put(AbilityKey.LibraryDestinationKnown, chosenCards.size() == 1 && !sa.hasParam("ShuffleChangedPile") && !sa.hasParam("Reorder"));
                 AbilityKey.addCardZoneTableParams(moveParams, triggerList);
 
                 if (destination == null) {
@@ -1512,7 +1527,15 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
             if (((!ZoneType.Battlefield.equals(destination) && !changeType.isEmpty() && !defined && !changeType.equals("Card"))
                     || (sa.hasParam("Reveal") && !movedCards.isEmpty())) && !sa.hasParam("NoReveal")) {
                 game.getAction().reveal(movedCards, player);
+                // A revealed singleton placed at a definite slot has public identity and position.
+                if (ZoneType.Library.equals(destination) && movedCards.size() == 1
+                        && !sa.hasParam("ShuffleChangedPile") && !sa.hasParam("Reorder"))
+                    game.getAction().revealLibraryPositions(movedCards, game.getPlayers());
             }
+
+            if (ZoneType.Library.equals(destination) && !sa.hasParam("NoLooking") && !sa.hasParam("AtRandom")
+                    && !sa.hasParam("ShuffleChangedPile") && !sa.hasParam("RandomOrder"))
+                game.getAction().revealLibraryPositions(movedCards,List.of(decider));
 
             if ((origin.contains(ZoneType.Library) && !ZoneType.Library.equals(destination) && !defined && shuffleMandatory)
                     || (sa.hasParam("Shuffle") && "True".equals(sa.getParam("Shuffle")))) {
@@ -1652,7 +1675,7 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
     }
 
     private Pair<ZoneType, Integer> handleAltDest(final SpellAbility sa, final Card host, final ZoneType dest1,
-                                                  final int libPos1, final Player p) {
+                                                  final int libPos1, final Player p, final CardCollectionView positionCards) {
         boolean allowAltDest = true;
         boolean altDestOpt = true;
 
@@ -1690,8 +1713,10 @@ public class ChangeZoneEffect extends SpellAbilityEffect {
                 PlayerCollection c = AbilityUtils.getDefinedPlayers(host, sa.getParam("AlternativeDecider"), sa);
                 decider = c.isEmpty() ? null : c.get(0);
             }
+            Card positionCard = topBot && decider != null && positionCards.size() == 1
+                    && positionCards.getFirst().getView().canBeShownTo(decider.getView()) ? positionCards.getFirst() : null;
             if (decider != null && !decider.getController().confirmAction(sa,
-                    PlayerActionConfirmMode.ChangeZoneToAltDestination, prompt, options, null, null))
+                    PlayerActionConfirmMode.ChangeZoneToAltDestination, prompt, options, positionCard, null))
                 return alt;
         }
         return Pair.of(dest1, libPos1);

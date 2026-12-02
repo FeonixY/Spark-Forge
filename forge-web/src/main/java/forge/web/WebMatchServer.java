@@ -1,6 +1,7 @@
 package forge.web;
 
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,7 +49,19 @@ public class WebMatchServer extends WebSocketServer {
         volatile WebGuiGame gui;
         volatile String room;   // non-null while paired into a PvP battle room
         volatile String uid;    // player identity for reconnect matching
+        final BattleTransport transport = new BattleTransport();
+        boolean binary;
         Session(WebSocket conn) { this.conn = conn; }
+        synchronized void send(String json) {
+            if (!conn.isOpen()) return;
+            if (!binary) conn.send(json);
+            else { byte[] bytes=transport.encode(json); if(bytes!=null)conn.send(bytes); }
+        }
+        synchronized void negotiate() {
+            binary=true;
+            conn.send(Json.write(mapOf("status","transportReady","format","spark-protobuf-v1")));
+        }
+        synchronized void resync() { byte[] bytes=transport.resync();if(binary&&bytes!=null&&conn.isOpen())conn.send(bytes); }
     }
 
     private final Map<WebSocket, Session> sessions = new ConcurrentHashMap<>();
@@ -103,7 +116,24 @@ public class WebMatchServer extends WebSocketServer {
             return;
         }
 
+        dispatch(s,msg);
+    }
+
+    @Override public void onMessage(WebSocket conn, ByteBuffer bytes) {
+        Session s=sessions.get(conn);if(s==null||!s.binary)return;
+        if(bytes.remaining()>2*1024*1024)return;
+        try { byte[] data=new byte[bytes.remaining()];bytes.get(data);dispatch(s,BattleWire.command(data)); }
+        catch(Exception e) { System.err.println("[ws] bad binary command: "+e); }
+    }
+
+    private void dispatch(Session s, Map<String,Object> msg) {
+        WebSocket conn=s.conn;
         String id = str(msg.get("id"));
+        if ("transport".equals(id)) {
+            if("spark-protobuf-v1".equals(msg.get("format")))s.negotiate();
+            return;
+        }
+        if ("resync".equals(id)) { s.resync();return; }
         if ("newgame".equals(id)) {
             startGame(s, str(msg.get("deck")));
             return;
@@ -228,8 +258,9 @@ public class WebMatchServer extends WebSocketServer {
 
     // ---- helpers ----
 
-    private static void trySend(WebSocket conn, String json) {
-        try { if (conn.isOpen()) conn.send(json); } catch (Exception ignored) {}
+    private void trySend(WebSocket conn, String json) {
+        Session s=sessions.get(conn);
+        if(s!=null)s.send(json);
     }
 
     private static String lobbyFrame() {

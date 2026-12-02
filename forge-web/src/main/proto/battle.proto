@@ -1,0 +1,42 @@
+syntax = "proto3";
+package spark.battle;
+
+// WebSocket binary frames. Dictionaries belong to one socket/stream only.
+// All JSON values have an explicit kind, including false, zero and null.
+message Value {
+  oneof kind {
+    bool null_value = 1;
+    bool bool_value = 2;
+    double number_value = 3;
+    string string_value = 4;
+    Object object_value = 5;
+    Array array_value = 6;
+    Card card_value = 7;
+    sint32 integer_value = 8;
+  }
+}
+message Entry { uint32 key = 1; Value value = 2; }
+message Object { repeated Entry entries = 1; }
+message Array { repeated Value values = 1; }
+message Card { uint32 template_id = 1; Value dynamic = 2; }
+message Template { uint32 id = 1; Value value = 2; }
+message Segment { oneof part { uint32 key = 1; uint32 index = 2; } }
+message Patch {
+  repeated Segment path = 1;
+  bool remove = 2;
+  Value value = 3;
+}
+message Envelope {
+  uint32 protocol = 1; // 1
+  string stream = 2;
+  uint32 sequence = 3;
+  uint32 base = 4;
+  bool reset = 5;
+  repeated string keys = 6; // append; indices start at 1
+  repeated Template templates = 7;
+  Value snapshot = 8;
+  repeated Patch patches = 9;
+  repeated Value events = 10;
+  Value message = 11; // non-state messages, or a client command
+  uint32 event_start = 12; // exact start of the source presentation window
+}

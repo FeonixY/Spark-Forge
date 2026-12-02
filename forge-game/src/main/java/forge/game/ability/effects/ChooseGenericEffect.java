@@ -13,6 +13,7 @@ import forge.game.card.CardZoneTable;
 import forge.game.cost.Cost;
 import forge.game.event.GameEventCardModeChosen;
 import forge.game.Game;
+import forge.game.PlayerResult;
 import forge.game.GameEntityCounterTable;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
@@ -50,6 +51,7 @@ public class ChooseGenericEffect extends SpellAbilityEffect {
         final boolean tempRem = sa.hasParam("TempRemember");
         final boolean secretly = sa.hasParam("Secretly");
         final StringBuilder record = new StringBuilder();
+        final List<PlayerResult> revealedResults = Lists.newArrayList();
         final boolean changeZoneTable = sa.hasParam("ChangeZoneTable");
         final boolean damageMap = sa.hasParam("DamageMap");
 
@@ -110,12 +112,13 @@ public class ChooseGenericEffect extends SpellAbilityEffect {
             if (!chosenSAs.isEmpty()) {
                 for (SpellAbility chosenSA : chosenSAs) {
                     String chosenValue = chosenSA.getDescription();
-                    if (sa.hasParam("ShowChoice")) {
-                        boolean dontNotifySelf = sa.getParam("ShowChoice").equals("ExceptSelf");
-                        game.getAction().notifyOfValue(sa, p, chosenValue, dontNotifySelf ? p : null);
-                    } else if (secretly) {
+                    if (secretly) {
                         if (record.length() > 0) record.append("\r\n");
                         record.append(Localizer.getInstance().getMessage("lblPlayerChooseValue", p, chosenValue));
+                        revealedResults.add(new PlayerResult(p, "choice", chosenValue));
+                    } else if (sa.hasParam("ShowChoice")) {
+                        boolean dontNotifySelf = sa.getParam("ShowChoice").equals("ExceptSelf");
+                        game.getAction().notifyOfResult(sa, p, chosenValue, dontNotifySelf ? p : null, p, "choice", chosenValue);
                     }
                     if (sa.hasParam("SetChosenMode")) {
                         sa.getHostCard().setChosenMode(chosenValue);
@@ -141,7 +144,7 @@ public class ChooseGenericEffect extends SpellAbilityEffect {
             } 
         }
         if (secretly) {
-            game.getAction().notifyOfValue(sa, host, record.toString(), null);
+            game.getAction().notifyOfResults(sa, host, record.toString(), null, revealedResults);
         }
         if (damageMap) game.getAction().dealDamage(false, sa.getDamageMap(), sa.getPreventMap(), 
                     sa.getCounterTable(), sa);

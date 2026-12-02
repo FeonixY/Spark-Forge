@@ -216,7 +216,7 @@ public class ManaEffect extends SpellAbilityEffect {
                     if (cs.isColorless())
                         continue;
                     if (s.isOr2Generic()) { // CR 106.8
-                        chosenColor = chooser.getController().chooseColorAllowColorless(Localizer.getInstance().getMessage("lblChooseSingleColorFromTarget", s.toString()), host, cs);
+                        chosenColor = chooser.getController().chooseColorAllowColorless(Localizer.getInstance().getMessage("lblChooseSingleColorFromTarget", s.toString()), host, cs, sa);
                         if (chosenColor == MagicColor.COLORLESS) {
                             generic += 2;
                             continue;

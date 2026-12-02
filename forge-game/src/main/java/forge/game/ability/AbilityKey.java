@@ -77,6 +77,9 @@ public enum AbilityKey {
     FirstTime("FirstTime"),
     Fizzle("Fizzle"),
     FoundSearchingLibrary("FoundSearchingLibrary"),
+    LibraryPositionKnown("LibraryPositionKnown"),
+    LibraryDestinationKnown("LibraryDestinationKnown"),
+    CardIdentityKnown("CardIdentityKnown"),
     Ignore("Ignore"),
     IgnoreChosen("IgnoreChosen"),
     IsCombat("IsCombat"), // TODO confirm that this and IsCombatDamage can be merged

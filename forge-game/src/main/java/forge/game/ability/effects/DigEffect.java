@@ -249,6 +249,7 @@ public class DigEffect extends SpellAbilityEffect {
                     }
                 }
 
+                boolean selectedRevealed = false;
                 CardCollection movedCards;
                 if (changeAll) {
                     movedCards = new CardCollection(valid);
@@ -278,6 +279,7 @@ public class DigEffect extends SpellAbilityEffect {
                     }
                     chooser.getController().endTempShowCards();
                     if (!movedCards.isEmpty()) {
+                        selectedRevealed = true;
                         game.getAction().reveal(movedCards, chooser, true,
                                 Localizer.getInstance().getMessage("lblPlayerPickedChosen",
                                         chooser.getName(), ""));
@@ -297,6 +299,7 @@ public class DigEffect extends SpellAbilityEffect {
                     }
                     chooser.getController().endTempShowCards();
                     if (!movedCards.isEmpty()) {
+                        selectedRevealed = true;
                         game.getAction().reveal(movedCards, chooser, true, Localizer.getInstance().getMessage("lblPlayerPickedChosen", chooser.getName(), ""));
                     }
                 } else if (sa.hasParam("WithDifferentPowers")) {
@@ -350,12 +353,18 @@ public class DigEffect extends SpellAbilityEffect {
                     }
 
                     if (!changeValid.isEmpty() && !sa.hasParam("ExileFaceDown") && !sa.hasParam("NoReveal")) {
+                        selectedRevealed = true;
                         game.getAction().reveal(movedCards, chooser, true, Localizer.getInstance().getMessage("lblPlayerPickedCardFrom", chooser.getName()));
                     }
                 }
                 if (sa.hasParam("ForgetOtherRemembered")) {
                     host.clearRemembered();
                 }
+                final boolean trackedInspection = srcZone==ZoneType.Library && !sa.hasParam("FromBottom")
+                        && (destZone1!=ZoneType.Library || libraryPosition==0 || libraryPosition==-1)
+                        && (destZone2!=ZoneType.Library || libraryPosition2==0 || libraryPosition2==-1);
+                final int librarySizeBefore = p.getCardsIn(ZoneType.Library).size();
+                if(trackedInspection)game.fireEvent(new forge.game.event.GameEventLibraryReordering(p.getView(),top.size()));
                 Collections.reverse(movedCards);
 
                 if (destZone1.equals(ZoneType.Battlefield) || destZone1.equals(ZoneType.Library)) {
@@ -370,6 +379,7 @@ public class DigEffect extends SpellAbilityEffect {
                 for (Card c : movedCards) {
                     Map<AbilityKey, Object> moveParams = AbilityKey.newMap();
                     AbilityKey.addCardZoneTableParams(moveParams, zoneMovements);
+                    if (selectedRevealed) moveParams.put(AbilityKey.CardIdentityKnown, game.getPlayers().stream().map(Player::getView).toList());
 
                     if (destZone1.isDeck()) {
                         c = game.getAction().moveTo(destZone1, c, libraryPosition, sa, AbilityKey.newMap());
@@ -472,6 +482,35 @@ public class DigEffect extends SpellAbilityEffect {
                                 }
                             }
                         }
+                    }
+                }
+                boolean orderKnown = !sa.hasParam("NoLooking") && !sa.hasParam("RandomChange") && !sa.hasParam("RandomOrder") && !sa.hasParam("RestRandomOrder");
+                final Player orderingChooser=chooser;
+                boolean selectedOrderKnown=destZone1!=ZoneType.Library || movedCards.size()<=1 || sa.hasParam("GainControl")
+                        || movedCards.stream().allMatch(c->c.getOwner().equals(orderingChooser));
+                if(trackedInspection) {
+                    // Only a known top/bottom partition can preserve the unaffected middle.
+                    // Validate replacement effects rather than assuming the intended moves succeeded.
+                    var library=p.getCardsIn(ZoneType.Library);
+                    java.util.Set<Integer> inspected=new java.util.HashSet<>();top.forEach(c->inspected.add(c.getId()));
+                    java.util.List<CardView> keptTop=new java.util.ArrayList<>(),keptBottom=new java.util.ArrayList<>();
+                    int start=0,end=library.size()-1;
+                    while(start<=end&&inspected.contains(library.get(start).getId()))keptTop.add(library.get(start++).getView());
+                    while(end>=start&&inspected.contains(library.get(end).getId()))keptBottom.add(0,library.get(end--).getView());
+                    int removed=librarySizeBefore-library.size();
+                    if(removed>=0&&keptTop.size()+keptBottom.size()+removed==top.size())
+                        game.fireEvent(new forge.game.event.GameEventLibraryArranged(orderKnown&&selectedOrderKnown?chooser.getView():null,p.getView(),keptTop,keptBottom,top.size()));
+                    else game.fireEvent(new forge.game.event.GameEventLibraryOrderUnknown(p.getView()));
+                } else if(orderKnown&&selectedOrderKnown) {
+                    game.getAction().revealLibraryPositions(top, java.util.List.of(chooser));
+                }
+                if(orderKnown&&!selectedOrderKnown) {
+                    // The owner, rather than the inspecting player, privately ordered the selected group.
+                    game.getAction().revealLibraryPositions(rest,List.of(chooser));
+                    for(Player owner:game.getPlayers()) {
+                        CardCollection own=new CardCollection();
+                        for(Card card:movedCards)if(card.getOwner().equals(owner))own.add(card);
+                        if(own.size()>1)game.getAction().revealLibraryPositions(own,List.of(owner));
                     }
                 }
             }

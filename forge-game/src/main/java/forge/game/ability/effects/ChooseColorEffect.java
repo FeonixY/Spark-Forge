@@ -93,7 +93,7 @@ public class ChooseColorEffect extends SpellAbilityEffect {
             }
             card.setChosenColors(chosenColors.stream().map(MagicColor.Color::getName).collect(Collectors.toList()));
             String desc = Lang.joinHomogenous(chosenColors.stream().map(MagicColor.Color::getTranslatedName).collect(Collectors.toList()));
-            p.getGame().getAction().notifyOfValue(sa, p, desc, noNotify);
+            p.getGame().getAction().notifyOfResult(sa, p, desc, noNotify, p, "color", desc);
         }
     }
 }
